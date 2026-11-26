@@ -16,10 +16,13 @@ type Page = { batch: Batch; view: "imported" | "not_imported"; rows: Lead[] | Re
   limit: number; offset: number; has_more: boolean };
 
 const leadColumns: [string, string][] = [
-  ["business_name", "Business name"], ["first_name", "First name"], ["business_category", "Category"], ["email", "Email"],
+  ["business_name", "Business name"], ["first_name", "First name"], ["contact_role", "Contact role"],
+  ["business_category", "Business category"], ["email", "Business email"],
   ["phone", "Phone"], ["website", "Website"], ["domain", "Domain"], ["city", "City"],
-  ["full_address", "Full address"], ["email_source_url", "Email source"],
-  ["verification_result", "Verification"], ["verification_tool", "Verification tool"], ["quality_flags", "Quality flags"],
+  ["full_address", "Full address"], ["lead_source_url", "Lead source URL"], ["email_source_url", "Email source URL"],
+  ["verification_result", "Email verification result"], ["verification_tool", "Verification tool"],
+  ["legal_form_subscriber_type", "Legal form / subscriber type"],
+  ["personalization_evidence", "Personalization evidence"], ["quality_flags", "Quality flags"],
 ];
 
 export default function BatchDetailsPanel({ apiBase, batch, onStart }: { apiBase: string; batch: Batch; onStart: () => void }) {

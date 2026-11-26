@@ -40,12 +40,16 @@ async def persist_import(pool, file_name: str, rows: list[dict], counts: dict) -
             accepted = [row for row in rows if row["status"] == "imported"]
             await connection.executemany(
                 """insert into public.leads
-                   (batch_id,first_name,business_name,business_category,email,phone,website,domain,city,full_address,
-                    email_source_url,verification_result,verification_tool,quality_flags)
-                   values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
-                [(batch_id, row.get("first_name") or None, row["business_name"], row["business_category"],
+                   (batch_id,first_name,contact_role,business_name,business_category,email,phone,website,domain,city,full_address,
+                    lead_source_url,email_source_url,verification_result,verification_tool,legal_form_subscriber_type,
+                    personalization_evidence,quality_flags)
+                   values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)""",
+                [(batch_id, row.get("first_name") or None, row.get("contact_role") or None,
+                  row["business_name"], row["business_category"],
                   row["email"], row["phone"], row["website"], row["domain"], row["city"], row["full_address"],
-                  row["email_source_url"], row["verification_result"], row["verification_tool"], row["quality_flags"])
+                  row.get("lead_source_url", ""), row["email_source_url"], row["verification_result"],
+                  row["verification_tool"], row.get("legal_form_subscriber_type", ""),
+                  row.get("personalization_evidence", ""), row["quality_flags"])
                  for row in accepted],
             )
     return str(batch_id)
@@ -71,7 +75,8 @@ async def batch_details(pool, batch_id: str, *, view: str, limit: int, offset: i
     else:
         total = await pool.fetchval("select count(*) from public.leads where batch_id=$1::uuid", batch_id)
         records = await pool.fetch("""select id,business_name,first_name,business_category,email,phone,website,
-            domain,city,full_address,email_source_url,verification_result,verification_tool,quality_flags
+            contact_role,domain,city,full_address,lead_source_url,email_source_url,verification_result,
+            verification_tool,legal_form_subscriber_type,personalization_evidence,quality_flags
             from public.leads where batch_id=$1::uuid order by created_at,id limit $2 offset $3""",
             batch_id, limit, offset)
         page = [dict(row) for row in records]

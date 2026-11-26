@@ -713,3 +713,253 @@ button,input,select,textarea{font-family:Inter,"Segoe UI Variable","Segoe UI",Ro
 .dashboard-role-card.role-operator .dashboard-role-icon { color: #245d9d; background: #edf4fc; }
 .dashboard-role-card.role-reviewer .dashboard-role-icon { color: #715319; background: #fff6df; }
 @media (max-width: 560px) { .dashboard-role-card { margin-top: -10px; padding: 13px; } .dashboard-role-card p { font-size: 11px; } }
+
+/* PocketPerks dark theme. Keep layout spacing untouched and use layered forest-green surfaces. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #edf4ef;
+  --muted: #a9b9ae;
+  --line: #34483b;
+  --paper: #111713;
+  --violet: #16843c;
+  --brand-green: #25834b;
+  --brand-green-dark: #8bd6a3;
+  --brand-green-soft: #20362a;
+  --brand-red: #e77f83;
+  --brand-red-soft: #3b2728;
+  --surface: #19221c;
+  --surface-raised: #202b23;
+  --surface-inset: #131a15;
+  --surface-hover: #29382d;
+}
+
+/* A few legacy page headers and panels use global backgrounds or gradients. */
+html[data-theme="dark"] header { background: var(--surface); color: var(--muted); border-color: var(--line); }
+html[data-theme="dark"] .account-page-heading {
+  height: auto;
+  min-height: 0;
+  padding: 3px 2px 0;
+  align-items: start;
+  background: transparent;
+  border: 0;
+}
+html[data-theme="dark"] .review-screen > header { background: var(--surface); }
+
+html[data-theme="dark"],
+html[data-theme="dark"] body,
+html[data-theme="dark"] .shell,
+html[data-theme="dark"] .main,
+html[data-theme="dark"] .content,
+html[data-theme="dark"] .landing-page,
+html[data-theme="dark"] .auth-screen,
+html[data-theme="dark"] .review-screen,
+html[data-theme="dark"] .personalized-email-page {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+html[data-theme="dark"] :is(.sidebar, .main > header, .card, .stats article, .campaign-list, .history-card, .review-history-card, .upcoming-capacity-card, .dashboard-chart-card, .dashboard-metric, .capacity-plan-row, .start-modal, .confirm-dialog, .auth-card, .account-card, .team-access-card, .team-management, .team-member, .team-add-form, .team-confirm-dialog, .approval-card, .approval-item, .approval-detail, .approval-list-card, .reply-card, .reply-thread, .replies-card, .reply-summary article, .dashboard-activity-card, .batch-details, .batch-email-card, .landing-nav, .landing-preview-card, .landing-float-note, .landing-stage-card, .landing-overview-card, .landing-overview-card article, .landing-faq-list details, .landing-video-placeholder, .landing-video-frame, .personalized-lead-row) {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+html[data-theme="dark"] :is(.team-member, .capacity-plan-row, .dashboard-metric, .approval-item, .review-history-item, .batch-detail-stats span, .report-counts span, .reply-item, .reply-summary article, .landing-overview-card article, .approval-summary article, .latest-run-metrics > div) {
+  background: var(--surface-raised);
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+html[data-theme="dark"] :is(.account-role-card, .approval-summary, .approval-list-heading, .approval-empty, .approval-tabs, .auth-panel, .auth-flow, .auth-lock, .auth-password-toggle, .auth-promo-pill, .batch-detail-tabs, .batch-lead-emails, .batch-table-controls, .dashboard-error, .latest-run-metrics, .login-route-note, .personalized-email-topbar, .personalized-notice, .run-emails-heading, .chart-legend, .chart-legend button, .email-status-legend, .reply-legend, .team-icon-button, .icon-action, .campaign-name-button, .team-permanent-delete-button, .team-remove-button) {
+  background: var(--surface-raised);
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+html[data-theme="dark"] :is(.auth-lock, .auth-password-toggle, .auth-promo-pill, .batch-file-button, .batch-detail-tabs button, .campaign-name-button, .icon-action, .team-icon-button, .team-permanent-delete-button, .team-remove-button, .reply-clear-filters, .reject-button) { color: #a9dfb6; }
+html[data-theme="dark"] .approved-banner { color: #b8edc5; background: #1d3827; border-color: #355b40; }
+html[data-theme="dark"] .reject-button { background: #3a2425; color: #ffb7b8; border-color: #694144; }
+html[data-theme="dark"] .reply-status-dot.unread { background: #a9dfb6; }
+html[data-theme="dark"] .dashboard-role-card { color: var(--ink); border-color: var(--line); background: linear-gradient(110deg, #1d3023, #202b23); }
+html[data-theme="dark"] .dashboard-role-card.role-operator .dashboard-role-icon { color: #b3d2f3; background: #26364a; }
+html[data-theme="dark"] .dashboard-role-card.role-reviewer .dashboard-role-icon { color: #f0d797; background: #3a321f; }
+html[data-theme="dark"] .landing-brand-mark { color: #b8edc5; background: #20382a; }
+html[data-theme="dark"] .landing-eyebrow,
+html[data-theme="dark"] .landing-hero-bottom,
+html[data-theme="dark"] .landing-preview-footer,
+html[data-theme="dark"] .landing-preview-dot { color: #b7c8bb; }
+html[data-theme="dark"] .landing-play { color: #f2f7f3; background: #ffffff1a; border-color: #ffffff50; }
+html[data-theme="dark"] .landing-video-glow { opacity: .45; }
+html[data-theme="dark"] .personalized-notice { color: #c4d7ca; }
+html[data-theme="dark"] .instantly-sync-notice { background: #263528; color: #d5e2d8; border-color: #435c48; }
+html[data-theme="dark"] .instantly-sync-notice.failed { background: #3a2425; color: #ffb7b8; border-color: #694144; }
+html[data-theme="dark"] .latest-run-metrics { color: var(--ink); }
+html[data-theme="dark"] .latest-run-metrics .latest-run-warning { background: #3a321f; color: #f0d797; }
+html[data-theme="dark"] .approval-tabs button,
+html[data-theme="dark"] .batch-detail-tabs button { color: var(--muted); }
+html[data-theme="dark"] .approval-tabs button.active,
+html[data-theme="dark"] .batch-detail-tabs button.active { color: #b7edc5; border-bottom-color: #66c486; }
+html[data-theme="dark"] .approval-summary article { background: var(--surface-raised); color: var(--ink); border-color: var(--line); }
+html[data-theme="dark"] .approval-list-heading > span { background: #20382a; color: #b7edc5; }
+html[data-theme="dark"] .approval-tabs button,
+html[data-theme="dark"] .batch-detail-tabs button { background: transparent; }
+html[data-theme="dark"] .batch-pagination .secondary-button { background: var(--surface-raised); color: var(--ink); }
+html[data-theme="dark"] .replies-toolbar { background: var(--surface-raised); border-color: var(--line); }
+html[data-theme="dark"] .replies-toolbar > input,
+html[data-theme="dark"] .reply-filter-row select { background: var(--surface-inset); color: var(--ink); border-color: var(--line); }
+html[data-theme="dark"] .latest-run-metrics > div { background: var(--surface-raised); color: var(--ink); border-color: var(--line); border-radius: 9px; }
+html[data-theme="dark"] .preview-flow-icon.mint,
+html[data-theme="dark"] .preview-flow-icon.peach,
+html[data-theme="dark"] .preview-flow-icon.lilac { color: #b8edc5; background: #20382a; }
+html[data-theme="dark"] .preview-live { color: #b8edc5; background: #1d3827; }
+html[data-theme="dark"] .risk-badge.high { color: #ffb7b8; background: #3a2425; }
+html[data-theme="dark"] .risk-badge.medium { color: #f0d797; background: #3a321f; }
+html[data-theme="dark"] .risk-badge.low { color: #b8edc5; background: #1d3827; }
+html[data-theme="dark"] .account-role-card { background: var(--surface-raised); }
+html[data-theme="dark"] .auth-flow > span,
+html[data-theme="dark"] .auth-flow > div { color: var(--muted); border-color: var(--line); }
+html[data-theme="dark"] .login-route-note > span { color: #b8edc5; background: #20382a; }
+html[data-theme="dark"] .confirm-dialog-icon { color: #b8edc5; background: #20382a; }
+html[data-theme="dark"] .confirm-dialog-icon.danger { color: #ffb7b8; background: #3a2425; }
+html[data-theme="dark"] .modal-close { color: var(--muted); }
+html[data-theme="dark"] .preview-flow-row { background: var(--surface-raised); color: var(--ink); border-color: var(--line); }
+html[data-theme="dark"] :is(.account-page-heading, .account-page-heading h1, .approval-list-heading, .landing-section-heading, .landing-faq-heading) { color: var(--ink); }
+html[data-theme="dark"] :is(.account-team-jump, .auth-card-kicker, .auth-promo-footer, .batch-emails-note, .capacity-plan-status, .context-guidance, .landing-copyright, .landing-trust-line, .landing-video-corner, .landing-video-label, .landing-demo-login, .step-review-delay, .profile-email) { color: var(--muted); }
+html[data-theme="dark"] :is(.risk-high-text, .risk-medium-text) { color: #f0d797; }
+html[data-theme="dark"] .auth-spinner { border-color: #34483b; border-top-color: #8bd6a3; }
+html[data-theme="dark"] .landing-art-spark { color: #b8edc5; }
+html[data-theme="dark"] .landing-orbit,
+html[data-theme="dark"] .landing-orbit-two { border-color: #8bd6a333; }
+html[data-theme="dark"] .landing-preview-top { color: #c4d3c8; }
+
+html[data-theme="dark"] :is(.format-pill, .title > span, .secondary-button, .signout-button, .sender-account, .sender-select-card, .run-history-select, .review-history-filters, .chart-period, .chart-period-select, .activity-chart-filters button, .email-status-legend button, .team-icon-button, .landing-login, .batch-view-email, .batch-pagination button, .reply-clear-filters, .reply-filter-row select, .reply-item-button, .run-email-item, .run-email-detail, .personalized-email-context, .batch-email-context, .approval-context, .risk-reason, .approval-send-note, .run-emails-empty, .report-counts span) {
+  background: var(--surface-raised);
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+html[data-theme="dark"] :is(.drop, .start-summary, .run-progress, .schedule-estimate, .campaign-send-schedule, .suppression-release-form, .reply-body-card, .reply-compose, .reply-quoted, .reply-quoted pre, .step-delay-control, .sending-days label, .replies-toolbar, .replies-toolbar input, .review-history-filters input, .review-history-filters select, .campaign-form input, .campaign-form textarea, .review-field input, .review-field textarea, .personalized-field input, .personalized-field textarea, .batch-email-card input, .batch-email-card textarea, .modal-label select, .auth-card input, .team-add-form input, .team-role-control select, .account-email-card input) {
+  background: var(--surface-inset);
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+html[data-theme="dark"] input:not([type="checkbox"]):not([type="radio"]),
+html[data-theme="dark"] textarea,
+html[data-theme="dark"] select {
+  background: var(--surface-inset);
+  color: var(--ink);
+  border-color: var(--line);
+}
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder { color: #95a99a; opacity: 1; }
+html[data-theme="dark"] option { background: var(--surface); color: var(--ink); }
+html[data-theme="dark"] input[type="checkbox"],
+html[data-theme="dark"] input[type="radio"] { accent-color: #66c486; }
+
+html[data-theme="dark"] table th { color: #c9d8cd; background: #202b23; }
+html[data-theme="dark"] table td,
+html[data-theme="dark"] table th { border-color: var(--line); }
+html[data-theme="dark"] table tr:nth-child(even) td { background: #1b251e; }
+html[data-theme="dark"] .batch-details-row > td,
+html[data-theme="dark"] .batch-email-expand > td { background: #151d17 !important; }
+html[data-theme="dark"] .batch-record-table,
+html[data-theme="dark"] .table { scrollbar-color: #506b57 #172019; }
+html[data-theme="dark"] .table::-webkit-scrollbar-track { background: #172019; }
+html[data-theme="dark"] .table::-webkit-scrollbar-thumb { background: #506b57; border-color: #172019; }
+
+html[data-theme="dark"] :is(h1, h2, h3, h4, .brand, .profile, .nav, .campaign-row, .team-member-info, .approval-subject, .reply-meta b, .reply-empty h2, .landing-brand, .landing-nav nav a, .landing-stage-card h3, .landing-preview-title, .run-email-detail-heading h4, .dashboard-role-card b) { color: var(--ink); }
+html[data-theme="dark"] :is(.muted, .profile small, .nav-label, .eyebrow, .campaign-head, .campaign-row small, .auth-card p, .auth-card-foot, .landing-page p, .landing-preview-subtitle, .landing-overview-card article > small, .team-note, .team-invite-note, .reply-meta small, .reply-item small, .batch-detail-loading, .batch-page-count, .batch-email-card small, .run-email-context, .run-email-detail-heading small, .context-field small, .step-delay-control small, .campaign-send-schedule > p, .replies-toolbar label, .chart-empty, .dashboard-role-card p, .dashboard-role-card small) { color: var(--muted); }
+
+html[data-theme="dark"] .nav.active { color: #b7edc5; background: #20382a; }
+html[data-theme="dark"] .nav:hover:not(.active),
+html[data-theme="dark"] .campaign-clickable:hover,
+html[data-theme="dark"] .reply-item-button:hover,
+html[data-theme="dark"] .run-email-item:hover,
+html[data-theme="dark"] .run-email-item.selected { color: var(--ink); background: var(--surface-hover); border-color: #52725a; }
+html[data-theme="dark"] .mark,
+html[data-theme="dark"] .profile .profile-identity b,
+html[data-theme="dark"] .dashboard-role-icon,
+html[data-theme="dark"] .drop b,
+html[data-theme="dark"] .landing-check { background: var(--brand-green-soft); color: #a8e6b8; }
+html[data-theme="dark"] .action-button,
+html[data-theme="dark"] .actions button,
+html[data-theme="dark"] .start button,
+html[data-theme="dark"] .landing-primary { background: #25834b; color: #fff; border-color: #25834b; }
+html[data-theme="dark"] .action-button:hover:not(:disabled),
+html[data-theme="dark"] .actions button:hover:not(:disabled),
+html[data-theme="dark"] .start button:hover:not(:disabled),
+html[data-theme="dark"] .landing-primary:hover { background: #1d6f3e; }
+html[data-theme="dark"] .review-back,
+html[data-theme="dark"] .reason,
+html[data-theme="dark"] .link-button,
+html[data-theme="dark"] .auth-reset-link,
+html[data-theme="dark"] .dashboard-links button,
+html[data-theme="dark"] .drop em,
+html[data-theme="dark"] .landing-text-link { color: #9ce0ad; }
+html[data-theme="dark"] :focus-visible { outline-color: #9ce0ad; }
+
+html[data-theme="dark"] :is(.badge.approved, .draft-status.approved, .personalized-saved, .batch-saved-message, .success, .auth-success) { color: #b8edc5; background: #1d3827; border-color: #355b40; }
+html[data-theme="dark"] :is(.badge.draft, .badge.pending_review, .badge.queued, .draft-status.generating, .draft-status.edited, .no-approved, .reply-opt-out-badge, .reply-actions .reply-action-optout) { color: #f0d797; background: #3a321f; border-color: #62542d; }
+html[data-theme="dark"] :is(.badge.rejected, .badge.invalid, .draft-status.missing, .error, .auth-error, .context-error, .latest-run-warning) { color: #ffb7b8; background: #3a2425; border-color: #694144; }
+html[data-theme="dark"] :is(.badge.duplicate, .draft-status, .risk-badge, .account-role-badge) { color: #c6d6cb; background: #29362d; border-color: #425748; }
+html[data-theme="dark"] .reply-actions .reply-action-reenable { color: #b8edc5; background: #1d3827; border-color: #355b40; }
+html[data-theme="dark"] .team-confirm-icon { color: #b8edc5; background: #1d3827; }
+html[data-theme="dark"] .team-confirm-icon.is-danger,
+html[data-theme="dark"] .reply-delete-button { color: #ffb7b8; background: #3a2425; border-color: #694144; }
+html[data-theme="dark"] .team-confirm-danger { color: #fff; background: #b4232c; }
+html[data-theme="dark"] .team-removed-status,
+html[data-theme="dark"] .reply-delete-button:hover { color: #ffb7b8 !important; }
+
+html[data-theme="dark"] .error,
+html[data-theme="dark"] .auth-error,
+html[data-theme="dark"] .success,
+html[data-theme="dark"] .auth-success { border: 1px solid var(--line); }
+html[data-theme="dark"] .toast { background: #246d43; color: #fff; }
+html[data-theme="dark"] .modal-backdrop,
+html[data-theme="dark"] .team-confirm-backdrop { background: rgb(0 0 0 / 76%); }
+html[data-theme="dark"] .auth-promo { color: var(--ink); border-color: var(--line); background: radial-gradient(ellipse at 91% 89%, #294832 0, transparent 38%), linear-gradient(145deg, #19241d 0%, #17221b 56%, #203629 100%); }
+html[data-theme="dark"] .auth-promo::before { border-color: #16843c38; box-shadow: 0 0 0 34px #16843c16, 0 0 0 70px #16843c0d; }
+html[data-theme="dark"] .auth-promo::after { background: #d92f3c12; }
+html[data-theme="dark"] .auth-mark { background: linear-gradient(140deg, #d92f3c 0 48%, #16843c 52% 100%); }
+html[data-theme="dark"] .landing-hero,
+html[data-theme="dark"] .landing-intro,
+html[data-theme="dark"] .landing-stages,
+html[data-theme="dark"] .landing-workspace,
+html[data-theme="dark"] .landing-footer { color: var(--ink); }
+html[data-theme="dark"] .landing-hero::before { background: radial-gradient(circle at 64% 44%, #23372a 0, rgb(35 55 42 / 72%) 38%, transparent 72%), radial-gradient(circle at 12% 30%, #332627 0, transparent 45%); }
+html[data-theme="dark"] .landing-demo,
+html[data-theme="dark"] .landing-cta { color: var(--ink); border-color: var(--line); background: linear-gradient(120deg, #302426 0%, #19231d 48%, #1c3325 100%); }
+html[data-theme="dark"] .landing-demo-copy > p,
+html[data-theme="dark"] .landing-cta p,
+html[data-theme="dark"] .landing-faq-list details p { color: #b6c6bb; }
+html[data-theme="dark"] .landing-faq-list details,
+html[data-theme="dark"] .landing-faq-list details:first-child { border-color: var(--line); }
+html[data-theme="dark"] .landing-faq-list summary > span,
+html[data-theme="dark"] .landing-stage-top > i { color: #a8e6b8; background: #20382a; }
+html[data-theme="dark"] .landing-stage-rule { background: #29372d; }
+html[data-theme="dark"] .landing-overview-card article { background: linear-gradient(110deg, #252e27, #202b23); }
+html[data-theme="dark"] .landing-cta-orb { background: radial-gradient(circle, #284532 0, #332627 48%, transparent 72%); }
+html[data-theme="dark"] .landing-login:hover { background: #26372b; border-color: #52725a; }
+
+html[data-theme="dark"] .activity-chart .chart-grid,
+html[data-theme="dark"] .activity-chart-card .recharts-cartesian-grid line { stroke: #3a5140; }
+html[data-theme="dark"] .activity-chart text,
+html[data-theme="dark"] .activity-chart-card .recharts-cartesian-axis-tick-value { fill: #a9b9ae; }
+html[data-theme="dark"] .activity-chart .chart-dot-leads,
+html[data-theme="dark"] .activity-chart .chart-dot-replies { fill: var(--surface); }
+html[data-theme="dark"] .activity-chart-card .recharts-tooltip-cursor { fill: #29382d; }
+html[data-theme="dark"] .activity-chart-card .recharts-default-tooltip { background: #202b23 !important; border-color: var(--line) !important; color: var(--ink) !important; }
+html[data-theme="dark"] .email-status-legend button[aria-pressed="true"],
+html[data-theme="dark"] .activity-chart-filters button.active,
+html[data-theme="dark"] .replies-toolbar.selected { color: #b7edc5; background: #20382a; border-color: #45634c; }
+html[data-theme="dark"] .team-management,
+html[data-theme="dark"] .team-member-list,
+html[data-theme="dark"] .team-add-form,
+html[data-theme="dark"] .account-section,
+html[data-theme="dark"] .campaign-context-guidance,
+html[data-theme="dark"] .start-confirmation,
+html[data-theme="dark"] .suppression-manager,
+html[data-theme="dark"] .schedule-adjustment-notice { color: var(--ink); border-color: var(--line); }
+html[data-theme="dark"] ::selection { color: #fff; background: #246d43; }
+

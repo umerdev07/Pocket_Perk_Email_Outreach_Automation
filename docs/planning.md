@@ -2,6 +2,8 @@
 
 Oct 31, 2026 · @Umer
 
+> **Status note (2026-11-18):** This planning pack contains historical Supabase-era requirements and deployment checklists. For the current implementation and release state, use the final section, **Current deployment status (2026-11-18)**. That section supersedes older statements about the active database, authentication provider, release readiness, and deployment still being pending.
+
 ## 1. Overview
 
 PocketPerks ek simple email outreach automation tool hai: leads import karo, campaign banao, AI se drafts likhwao, har business ke liye personalize karo, risky emails ko human approval do, Instantly se bhejo aur replies ek jagah dekho. Yeh CRM nahi hai.
@@ -29,7 +31,7 @@ PocketPerks ek simple email outreach automation tool hai: leads import karo, cam
 | IL-1 | CSV aur .xlsx upload | Dusri file types reject, clear error message |
 | IL-2 | Backend poori file process kare | 10,000 rows ki file bhi poori import ho |
 | IL-3 | Frontend sirf pehli 20 rows preview kare | Preview mein 20 se zyada rows kabhi nahi |
-| IL-4 | Validate + normalize | Email lowercase/trim, website se domain nikalna, invalid email flag. File ke 11 columns map hon: Business name, Business category, Business email, Phone number, Website URL, City, Full address, Email source URL, Email verification result, Verification tool, Quality flags |
+| IL-4 | Validate + normalize | Email lowercase/trim, website/domain normalize, invalid email flag. Google Sheet ke 17 agreed columns map aur preserve hon; purane 11-column CSV/XLSX files bhi supported rahen. |
 | IL-5 | Duplicate check | Email, website aur domain par; DB mein pehle se maujood aur file ke andar dono |
 | IL-6 | Import summary | Imported / Duplicate / Invalid / Rejected counts + reason |
 | IL-7 | Start Campaign button | Import ke baad prominent; campaign select kiye bina start nahi hota |
@@ -290,6 +292,18 @@ Keyboard navigable forms, visible focus, labels har input ke saath, risk sirf co
 | website | text | normalized |
 | domain | text | website/email se nikala hua, unique (non-null) |
 | business\_category | text |  |
+| first\_name | text |  |
+| contact\_role | text |  |
+| phone | text |  |
+| city | text |  |
+| full\_address | text |  |
+| lead\_source\_url | text |  |
+| email\_source\_url | text |  |
+| verification\_result | text |  |
+| verification\_tool | text |  |
+| legal\_form\_subscriber\_type | text |  |
+| personalization\_evidence | text |  |
+| quality\_flags | text |  |
 | start\_date | date | Campaign sending window begins |
 | end\_date | date | Campaign sending window ends |
 | extra | jsonb | file ke baqi columns |
@@ -297,7 +311,7 @@ Keyboard navigable forms, visible focus, labels har input ke saath, risk sirf co
 
 Unique indexes: `email`, `domain`. Rejected, duplicate aur invalid rows `leads` mein nahi jatin; unki details `lead_batches.reject_log` (jsonb, lead\_batches ka extra column) mein save hoti hain.
 
-**Lead file ke columns (client ki file):** Business name → `business_name`, Business category → `business_category`, Business email → `email`, Phone number → `phone`, Website URL → `website`, City → `city` (upar table ke `location` ki jagah), Full address → `full_address`, Email source URL → `email_source_url`, Email verification result → `verification_result`, Verification tool → `verification_tool`, Quality flags → `quality_flags`. Yeh 7 naye/renamed columns `leads` table mein add hon; `extra` jsonb sirf unknown columns ke liye.
+**Google Sheet ke 17 lead columns** (Business name, First name, Contact role, Business category, Business email, Phone number, Website URL, Domain, City, Full address, Lead source URL, Email source URL, Email verification result, Verification tool, Legal form / subscriber type, Personalization evidence, Quality flags) import hon aur `leads` record mein preserve hon. CSV aur XLSX parser poore 17 columns read kare; purane 11-column import files backward-compatible rahen.
 
 **campaigns**
 
@@ -452,7 +466,7 @@ Koi fake business data repo mein nahi. Testing ke liye user apni asli (ya sample
 ### Tay ho chuki baatein aur baqi sawal
 
 - Tay: campaign mein max 10 email steps.
-- Tay: lead file ke 11 columns (upar schema mein map kiye).
+- Tay: Google Sheet ke 17 lead columns map/preserve hon; purane 11-column lead files bhi supported rahen.
 - Tay: client ka Instantly account maujood hai, kuch sending emails connected hain.
 - Tay (superseded): OpenRouter par free model. Claude API ab approved provider direction hai; rotated key, configured model aur client budget secure backend config mein required hain.
 - Tay: target UK cafés aur restaurants; email mein PocketPerks Loyalty Stamp ka pitch.
@@ -585,3 +599,37 @@ Koi fake business data repo mein nahi. Testing ke liye user apni asli (ya sample
 - Human Approval history uses simple text and date-range filters with server-side pagination. Admins can clear the full audit log after confirmation; reviewers cannot clear it. This removes only review-history rows and leaves emails, pending reviews, leads, and campaigns unchanged.
 - Confirmed the intended approval rule remains unchanged: LOW-risk generated emails move to the send queue (or remain approved for manual conversation steps); MEDIUM/HIGH emails enter Human Approval. An empty queue is expected when generated emails are rated LOW.
 - No database migration is required. Backend Python compilation and frontend typecheck passed. Backend tests were not run in this update. No live email was sent.
+
+## Current deployment status (2026-11-18; authoritative over earlier readiness notes)
+
+### Deployed architecture and access
+- The production application uses native PostgreSQL in Docker Compose; Supabase is not part of the runtime. PostgreSQL, the one-shot migration service, backend, and frontend run as Compose services. Host Nginx proxies the web app, and the database is private to the Compose network.
+- PocketPerks is deployed on the client-provided VPS at `188.245.213.90` (SSH port `38055`). The site domain is `https://pocket-perks.co.uk`; `www.pocket-perks.co.uk` is also configured for HTTPS. User-provided checks previously showed both login pages returning HTTP 200 and `/api/health` reporting a connected database.
+- Deployment is performed by transferring a local source archive with `deploy-vps.ps1`; GitHub is used for backup/source control and is not the VPS deployment mechanism. PostgreSQL's named Docker volume and the VPS `.env` files are preserved across releases.
+- The last VPS release directly confirmed in deployment output is commit `1d40086`. GitHub `main` now also contains commit `c8bb12a`, which updates public landing/authentication copy; that newer commit has not been deployed to the VPS.
+- Compose runs the migration service before the backend. The last deployment output showed the migration service completing successfully. The repository currently contains 11 SQL migration files; confirm applied versions on the live database with `public.schema_migrations` before claiming every latest migration has been verified there. No data copy from the earlier Supabase database was performed; production PostgreSQL began as a fresh database.
+
+### Sending readiness and limits
+- `OUTREACH_NEW_LEADS_PER_DAY=100` is a target for **new leads**, not a hard guarantee of 100 total campaign emails. Follow-ups are additional sends. The application estimates campaign pacing, reserves capacity for PocketPerks runs, and derives shared capacity from active Instantly inbox daily limits, with an optional lower safety ceiling.
+- The last user-reported capacity snapshot was 210 emails/day across five active inboxes, with no capacity reserved at that moment. That snapshot can change. One 100-lead batch with two steps is up to 200 sends across the sequence (normally 100 first touches and 100 follow-ups about three days later), not automatically 200 on the same day. With 100 new leads on each eligible day, rolling two-step and three-step sequences can approach 200/day and 300/day once follow-ups overlap. Current PocketPerks reservations compare whole campaign windows rather than calculating each calendar date; provider actual usage is unavailable to this estimate. Other campaigns and warm-up can reduce capacity.
+- A small live workflow has been exercised and two leads were reported running on the deployed system. There is no verified 100-lead/day load rehearsal or sustained-volume result. Therefore, the 100/day operating target is implemented as planning/capacity logic but **not yet validated at target throughput**. Instantly controls actual timing and inbox placement is not guaranteed.
+- Health output confirmed `send_mode=live` during a deployment check. Keep sending under controlled batches and review provider-confirmed outcomes before increasing volume. Resend is for PocketPerks account emails; Instantly sends outreach.
+
+### Account email and remaining operational work
+- Resend reported the `pocket-perks.co.uk` sending domain as verified/ready. However, after the user changed VPS SMTP environment values and recreated the backend, the last shared health check returned HTTP 500; the user later reported the system running with two leads. A successful health check and controlled password-reset/invitation email delivery after that SMTP change are not in the available verification record. Verify these before marking account-email delivery complete.
+- No dedicated day-to-day operations guide/runbook exists yet. The README and PostgreSQL/Resend setup notes cover deployment and configuration, but do not yet provide complete operator procedures for routine checks, campaign launch/pause, backup/restore, troubleshooting, and rollback.
+- The operations guide should document safe checks and workflows, exclude secrets/passwords, and clearly distinguish PocketPerks campaign caps from shared Instantly inbox limits.
+
+### Next work
+1. Confirm VPS backend and frontend health after the SMTP environment update, then send a controlled account email (reset or invitation) without exposing credentials.
+2. Query `public.schema_migrations` on the VPS and record the actual applied migration versions.
+3. Rehearse capacity behavior at a staged workload using controlled recipients or a non-sending simulation. Validate capacity reservations, overlapping follow-ups, queue behavior, pause/resume, and reconciliation before representing 100 new leads/day as proven.
+4. Review and refine `docs/OPERATIONS_GUIDE.md` with the client; keep its volatile release, SMTP, migration, and capacity notes current. The companion PDF can be rebuilt with `python docs/build_operations_guide.py`.
+5. Deploy commit `c8bb12a` separately if the revised landing and authentication copy should be visible to visitors on the VPS.
+
+### Release assessment
+- **Core deployed service:** operational in the last user-reported small-batch run.
+- **100/day target:** capacity planning is implemented; target throughput is not load-validated.
+- **Account email:** domain verification is complete; latest post-environment-change runtime delivery still needs confirmation.
+- **Operations guide:** review draft in `docs/OPERATIONS_GUIDE.md` and `docs/OPERATIONS_GUIDE.pdf`; client review and operational validations remain open.
+- **Overall handover:** suitable for review of the current small-batch workflow, but do not claim the 100/day target or full operating handover is complete until the items above are verified.
