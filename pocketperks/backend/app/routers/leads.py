@@ -1,4 +1,5 @@
 import csv
+import hmac
 import io
 import re
 import zipfile
@@ -6,12 +7,14 @@ from urllib.parse import urlparse
 from uuid import UUID
 
 from openpyxl import load_workbook
-from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Query, Request, UploadFile
+from pydantic import BaseModel, Field
 
 from app import leads_postgres
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
 batch_router = APIRouter(tags=["lead batches"])
+integration_router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 REQUIRED_HEADERS = [
     "Business name", "Business category", "Business email", "Phone number",
     "Website URL", "City", "Full address", "Email source URL",
@@ -27,6 +30,12 @@ OPTIONAL_HEADER_MAP = {
     # Keep compatibility with older lead files.
     "Decision-maker first name": "first_name",
 }
+SHEET_HEADERS = [
+    "Business name", "First name", "Contact role", "Business category", "Business email",
+    "Phone number", "Website URL", "Domain", "City", "Full address", "Lead source URL",
+    "Email source URL", "Email verification result", "Verification tool",
+    "Legal form / subscriber type", "Personalization evidence", "Quality flags",
+]
 EMAIL_RE = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$", re.I)
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_IMPORT_ROWS = 10_000
@@ -35,6 +44,11 @@ MAX_XLSX_COMPRESSION_RATIO = 100
 MAX_XLSX_ENTRIES = 10_000
 FIELD_KEYS = ("business_name", "business_category", "email", "phone", "website", "city", "full_address",
               "email_source_url", "verification_result", "verification_tool", "quality_flags")
+
+
+class SheetLeadImportPayload(BaseModel):
+    source_run_id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.:-]+$")
+    rows: list[dict[str, str | int | float | bool | None]] = Field(min_length=1, max_length=1000)
 
 
 @batch_router.delete("/api/lead-batches/{batch_id}", status_code=204)
@@ -225,9 +239,16 @@ async def import_leads(file: UploadFile = File(...), request: Request = None):
             content.extend(chunk)
             if len(content) > MAX_UPLOAD_BYTES:
                 raise HTTPException(status_code=413, detail="Upload is too large. Maximum file size is 15 MB.")
-        content = bytes(content)
-        if not content:
-            raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+        return await _import_lead_content(file.filename, bytes(content), request)
+    except (UnicodeDecodeError, csv.Error):
+        raise HTTPException(status_code=400, detail="CSV must be valid UTF-8 text.")
+
+
+async def _import_lead_content(filename: str, content: bytes, request: Request) -> dict:
+    if not content:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    try:
         headers, source_rows = _parse_csv(content) if extension == "csv" else _parse_xlsx(content)
         rows = _validate_and_map(headers, source_rows)
     except (UnicodeDecodeError, csv.Error):
@@ -268,5 +289,46 @@ async def import_leads(file: UploadFile = File(...), request: Request = None):
         row["status"] = status
         if len(preview) < 20:
             preview.append({k: v for k, v in row.items() if k != "row"})
-    batch_id = await leads_postgres.persist_import(pool, file.filename, rows, counts)
+    batch_id = await leads_postgres.persist_import(pool, filename, rows, counts)
     return {"batch_id": batch_id, "preview": preview, "summary": counts, "total_rows": len(rows)}
+
+
+@integration_router.post("/leads/import")
+async def import_sheet_leads(
+    payload: SheetLeadImportPayload,
+    request: Request,
+    integration_key: str | None = Header(default=None, alias="X-PocketPerks-Import-Key"),
+):
+    """Accept only new sheet rows from a trusted automation and reuse normal lead checks."""
+    settings = request.app.state.settings
+    expected_key = settings.lead_import_api_key.strip()
+    if not expected_key:
+        raise HTTPException(status_code=503, detail="Automated lead import is not configured.")
+    supplied_key = integration_key or ""
+    if not supplied_key or not hmac.compare_digest(supplied_key, expected_key):
+        raise HTTPException(status_code=401, detail="Invalid integration credentials.")
+
+    missing = [header for header in REQUIRED_HEADERS
+               if any(header not in row for row in payload.rows)]
+    if missing:
+        raise HTTPException(status_code=400, detail="The request is missing required columns: " + ", ".join(missing))
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(SHEET_HEADERS)
+    for row in payload.rows:
+        values = []
+        for header in SHEET_HEADERS:
+            value = row.get(header)
+            if isinstance(value, (dict, list)):
+                raise HTTPException(status_code=400, detail=f"Column '{header}' must contain a plain cell value.")
+            values.append("" if value is None else str(value))
+        writer.writerow(values)
+
+    filename = f"google-sheet-{payload.source_run_id}.csv"
+    content = output.getvalue().encode("utf-8")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Integration batch is too large. Maximum size is 15 MB.")
+    result = await _import_lead_content(filename, content, request)
+    result["source_run_id"] = payload.source_run_id
+    return result

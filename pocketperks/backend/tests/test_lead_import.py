@@ -1,10 +1,15 @@
+import asyncio
 import io
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from openpyxl import Workbook
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.routers.leads import SHEET_HEADERS, SheetLeadImportPayload, import_sheet_leads
 
 HEADERS = "Business name,Business category,Business email,Phone number,Website URL,City,Full address,Email source URL,Email verification result,Verification tool,Quality flags\n"
 GOOGLE_SHEET_HEADERS = [
@@ -111,3 +116,51 @@ def test_import_empty_file_and_missing_header_have_distinct_errors():
     assert empty.json()["detail"] == "The uploaded file is empty."
     assert no_header.json()["detail"] == "The uploaded file has no header row."
     assert "missing required columns" in missing.json()["detail"]
+
+
+def _integration_request(api_key="test-integration-key"):
+    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        settings=SimpleNamespace(lead_import_api_key=api_key),
+        postgres_pool=object(),
+    )))
+
+
+def test_sheet_integration_endpoint_uses_import_checks_and_returns_batch_summary():
+    row = {
+        "Business name": "Maple Cafe", "First name": "Ava", "Contact role": "Owner",
+        "Business category": "Independent café", "Business email": "INFO@MAPLECAFE.CO.UK",
+        "Phone number": "", "Website URL": "https://www.maplecafe.co.uk/",
+        "Domain": "maplecafe.co.uk", "City": "Leeds", "Full address": "1 High Street, Leeds",
+        "Lead source URL": "https://maplecafe.co.uk/about",
+        "Email source URL": "https://maplecafe.co.uk/contact",
+        "Email verification result": "Not checked", "Verification tool": "",
+        "Legal form / subscriber type": "Unknown", "Personalization evidence": "Local café",
+        "Quality flags": "",
+    }
+    payload = SheetLeadImportPayload(source_run_id="daily-run-20261126", rows=[row])
+    persisted = AsyncMock(return_value="sheet-batch-123")
+    with patch("app.routers.leads.leads_postgres.existing_values", new=AsyncMock(return_value=(set(), set()))), \
+         patch("app.routers.leads.leads_postgres.suppressed_emails", new=AsyncMock(return_value=set())), \
+         patch("app.routers.leads.leads_postgres.persist_import", new=persisted):
+        result = asyncio.run(import_sheet_leads(payload, _integration_request(), "test-integration-key"))
+
+    assert result["batch_id"] == "sheet-batch-123"
+    assert result["source_run_id"] == "daily-run-20261126"
+    assert result["summary"]["imported"] == 1
+    saved_row = persisted.await_args.args[2][0]
+    assert saved_row["email"] == "info@maplecafe.co.uk"
+    assert saved_row["first_name"] == "Ava"
+    assert saved_row["verification_result"] == "Not checked"
+
+
+def test_sheet_integration_endpoint_rejects_wrong_key_and_missing_required_columns():
+    payload = SheetLeadImportPayload(source_run_id="daily-run-1", rows=[{}])
+    with pytest.raises(HTTPException) as wrong_key:
+        asyncio.run(import_sheet_leads(payload, _integration_request(), "wrong-key"))
+    assert wrong_key.value.status_code == 401
+
+    missing_required = {header: "" for header in SHEET_HEADERS if header != "Email source URL"}
+    payload = SheetLeadImportPayload(source_run_id="daily-run-2", rows=[missing_required])
+    with pytest.raises(HTTPException) as missing_columns:
+        asyncio.run(import_sheet_leads(payload, _integration_request(), "test-integration-key"))
+    assert missing_columns.value.status_code == 400

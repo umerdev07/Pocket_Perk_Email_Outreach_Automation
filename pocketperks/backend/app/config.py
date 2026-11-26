@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     outreach_phone: str = ""
     instantly_api_key: str = ""
     instantly_webhook_secret: str = ""
+    # Dedicated machine-to-machine key for n8n/Grok lead handoff. Leave unset to disable it.
+    lead_import_api_key: str = ""
     lead_eligibility_mode: Literal["advisory", "strict"] = "advisory"
     instantly_auto_launch: bool = False
     send_mode: Literal["test", "live"] = "test"

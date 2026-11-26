@@ -53,7 +53,10 @@ def _step_number(payload: dict) -> int | None:
     try:
         parsed = int(value)
     except (TypeError, ValueError):
-        return None
+        match = re.search(r"\b(\d{1,2})\b", str(value or ""))
+        if not match:
+            return None
+        parsed = int(match.group(1))
     return parsed if 1 <= parsed <= 10 else None
 
 
@@ -63,11 +66,15 @@ async def save_bounce_event(settings: Settings, event_key: str, payload: dict, p
     nested = payload.get("data") or payload.get("payload")
     if isinstance(nested, dict):
         payload = {**payload, **nested}
-    raw_email = payload.get("lead_email") or payload.get("email") or payload.get("recipient_email")
+    raw_email = (payload.get("lead_email") or payload.get("email") or payload.get("recipient_email")
+                 or payload.get("lead"))
     if isinstance(raw_email, dict):
         raw_email = raw_email.get("email")
     email = normalize_email(raw_email)
-    provider_campaign_id = _text(payload.get("campaign_id") or payload.get("campaignId"), 200)
+    provider_campaign = payload.get("campaign")
+    if isinstance(provider_campaign, dict):
+        provider_campaign = provider_campaign.get("id")
+    provider_campaign_id = _text(payload.get("campaign_id") or payload.get("campaignId") or provider_campaign, 200)
     bounce_type = _bounce_type(payload)
     reason = None
     for key in ("bounce_reason", "reason", "error_message", "smtp_response", "response", "error"):
@@ -76,7 +83,7 @@ async def save_bounce_event(settings: Settings, event_key: str, payload: dict, p
             break
     if not reason and bounce_type == "unknown":
         reason = "Bounce type could not be determined from the provider event."
-    email_account = _text(payload.get("email_account") or payload.get("emailAccount"), 320)
+    email_account = _text(payload.get("email_account") or payload.get("emailAccount") or payload.get("eaccount"), 320)
     event_at, step_number = _event_time(payload), _step_number(payload)
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -97,20 +104,38 @@ async def save_bounce_event(settings: Settings, event_key: str, payload: dict, p
                 return
             if matched and run_id and lead_id:
                 if step_number is None:
-                    await conn.execute("""update public.personalized_emails set status='cancelled',
-                        send_error='Stopped by the sending provider after a bounce.'
-                        where run_id=$1::uuid and lead_id=$2::uuid and status='queued'""", run_id, lead_id)
-                else:
+                    # Some provider bounce payloads omit the sequence step. Prefer
+                    # the latest locally confirmed send, then fall back to the
+                    # next queued step so the bounced address is never counted as sent.
+                    target = await conn.fetchrow("""select s.step_number from public.personalized_emails pe
+                        join public.campaign_steps s on s.id=pe.step_id
+                        where pe.run_id=$1::uuid and pe.lead_id=$2::uuid and pe.status in ('sent','sent_test','queued')
+                        order by case pe.status when 'sent' then 0 when 'sent_test' then 1 else 2 end,
+                                 case when pe.status='queued' then s.step_number end asc nulls last,
+                                 pe.sent_at desc nulls last,s.step_number desc limit 1 for update of pe""", run_id, lead_id)
+                    step_number = int(target["step_number"]) if target else None
+                    if step_number is not None:
+                        await conn.execute("""update public.instantly_bounce_events set step_number=$2
+                            where event_key=$1 and step_number is null""", event_key, step_number)
+                if step_number is not None:
                     await conn.execute("""update public.personalized_emails pe set status='bounced',bounced_at=$3::timestamptz,
                         bounce_type=$4,send_error=$5 from public.campaign_steps s where pe.step_id=s.id and pe.run_id=$1::uuid
-                        and pe.lead_id=$2::uuid and s.step_number=$6 and pe.status in ('queued','sent')""", run_id, lead_id,
+                        and pe.lead_id=$2::uuid and s.step_number=$6 and pe.status in ('queued','sent','sent_test')""", run_id, lead_id,
                         event_at, bounce_type, reason or "The recipient mail server rejected this email.", step_number)
                     await conn.execute("""update public.personalized_emails pe set status='cancelled',
                         send_error='Stopped by the sending provider after an earlier bounce.' from public.campaign_steps s
                         where pe.step_id=s.id and pe.run_id=$1::uuid and pe.lead_id=$2::uuid and s.step_number>$3 and pe.status='queued'""",
                         run_id, lead_id, step_number)
-            if email and bounce_type in {"hard", "unknown"}:
-                description = "Hard bounce" if bounce_type == "hard" else "Unclassified bounce; verify this address before future emails."
+                else:
+                    await conn.execute("""update public.personalized_emails set status='cancelled',
+                        send_error='Stopped by the sending provider after a bounce; the affected step could not be matched.'
+                        where run_id=$1::uuid and lead_id=$2::uuid and status='queued'""", run_id, lead_id)
+            if email:
+                description = {
+                    "hard": "Hard bounce; verify or correct this address before future emails.",
+                    "soft": "Temporary bounce; blocked from future campaigns pending review.",
+                    "unknown": "Unclassified bounce; verify this address before future emails.",
+                }[bounce_type]
                 if reason:
                     description += f": {reason}"
                 await conn.fetchval("select public.record_email_suppressions($1::jsonb)", [{"email": email,

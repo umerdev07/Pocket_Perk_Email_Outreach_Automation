@@ -14,7 +14,10 @@ logger = logging.getLogger(__name__)
 
 
 async def _process_event(settings: Settings, payload: dict, event_key: str | None = None, pool=None) -> None:
-    event_type = str(payload.get("event_type") or payload.get("type") or "").strip().casefold()
+    nested = payload.get("data") or payload.get("payload")
+    if isinstance(nested, dict):
+        payload = {**payload, **nested}
+    event_type = str(payload.get("event_type") or payload.get("type") or payload.get("event") or "").strip().casefold()
     event_type = event_type.replace("-", "_").replace(" ", "_")
     if event_type in {"reply_received", "auto_reply_received", "email_reply_received"}:
         # The provider inbox read is authoritative; this also picks up full
@@ -24,7 +27,7 @@ async def _process_event(settings: Settings, payload: dict, event_key: str | Non
     if event_type == "email_sent":
         await sync_sent_email_statuses(settings,pool=pool)
         return
-    if event_type == "email_bounced":
+    if event_type in {"email_bounced", "email_bounce", "lead_bounced"}:
         if not event_key:
             raise ValueError("Bounce event is missing its deduplication key.")
         await save_bounce_event(settings, event_key, payload,pool=pool)

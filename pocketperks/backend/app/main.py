@@ -12,7 +12,7 @@ from app.config import Settings, get_settings
 from app.db import check_database
 from app.postgres import check_pool, open_pool
 from app.auth import allowed_roles, authenticate_request
-from app.routers.leads import batch_router, router as leads_router
+from app.routers.leads import batch_router, integration_router as leads_integration_router, router as leads_router
 from app.routers.auth import router as auth_router
 from app.routers.team import router as team_router
 from app.routers.campaigns import router as campaigns_router
@@ -70,6 +70,7 @@ def create_app(*, auth_enabled: bool = True, queue_worker_enabled: bool = False)
     app.include_router(auth_router)
     app.include_router(team_router)
     app.include_router(leads_router)
+    app.include_router(leads_integration_router)
     app.include_router(batch_router)
     app.include_router(campaigns_router)
     app.include_router(drafts_router)
@@ -93,6 +94,7 @@ def create_app(*, auth_enabled: bool = True, queue_worker_enabled: bool = False)
     async def require_workspace_access(request: Request, call_next):
         path = request.url.path
         if (not auth_enabled or not path.startswith("/api/") or path == "/api/health"
+                or (path == "/api/integrations/leads/import" and request.method == "POST")
                 or (path == "/api/webhooks/instantly" and request.method == "POST")
                 or path in {"/api/auth/sign-in", "/api/auth/refresh", "/api/auth/sign-out",
                             "/api/auth/password-reset", "/api/auth/password-reset/confirm",
