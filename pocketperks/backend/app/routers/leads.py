@@ -11,6 +11,7 @@ from fastapi import APIRouter, File, Header, HTTPException, Query, Request, Uplo
 from pydantic import BaseModel, Field
 
 from app import leads_postgres
+from app.services.instantly_campaign_lifecycle import reconcile_deleted_provider_campaigns
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
 batch_router = APIRouter(tags=["lead batches"])
@@ -51,11 +52,22 @@ class SheetLeadImportPayload(BaseModel):
     rows: list[dict[str, str | int | float | bool | None]] = Field(min_length=1, max_length=1000)
 
 
+async def _reconcile_deleted_campaigns_for_batch(request: Request, batch_id: UUID) -> None:
+    settings = request.app.state.settings
+    pool = getattr(request.app.state, "postgres_pool", None)
+    if pool is None or not settings.instantly_api_key:
+        return
+    run_ids = await pool.fetch("select id from public.campaign_runs where batch_id=$1::uuid", str(batch_id))
+    for row in run_ids:
+        await reconcile_deleted_provider_campaigns(settings, pool=pool, run_id=str(row["id"]), force=True)
+
+
 @batch_router.delete("/api/lead-batches/{batch_id}", status_code=204)
 async def delete_lead_batch_endpoint(batch_id: UUID, request: Request):
     pool = getattr(request.app.state, "postgres_pool", None)
     if pool is None:
         raise HTTPException(status_code=503, detail="Lead storage is temporarily unavailable.")
+    await _reconcile_deleted_campaigns_for_batch(request, batch_id)
     try:
         await leads_postgres.delete_batch(pool, str(batch_id))
     except LookupError as exc:
@@ -70,6 +82,7 @@ async def lead_batch_cleanup_preview(batch_id: UUID, request: Request):
     pool = getattr(request.app.state, "postgres_pool", None)
     if pool is None:
         raise HTTPException(status_code=503, detail="Lead storage is temporarily unavailable.")
+    await _reconcile_deleted_campaigns_for_batch(request, batch_id)
     try:
         return await leads_postgres.cleanup_preview(pool, str(batch_id))
     except LookupError as exc:

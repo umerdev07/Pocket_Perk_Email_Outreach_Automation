@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 from app.campaign_control_lock import campaign_control_lock
 from app.integrations.instantly_client import activate_campaign, pause_campaign
+from app.services.instantly_campaign_lifecycle import reconcile_deleted_provider_campaigns
 
 
 async def _load_mappings(pool, *, campaign_id=None, run_id=None, status):
@@ -32,11 +33,28 @@ async def pause_campaigns(settings, pool, *, campaign_id=None, run_id=None):
         raise HTTPException(status_code=503, detail="PostgreSQL is temporarily unavailable.")
     if not settings.instantly_api_key:
         raise HTTPException(status_code=503, detail="Instantly is not configured.")
+    # A user may have deleted the provider campaign directly in Instantly.
+    # Confirm that state before attempting a pause so stale local "active"
+    # mappings do not produce a misleading 502.
+    if run_id:
+        await reconcile_deleted_provider_campaigns(settings, pool=pool, run_id=run_id, force=True)
+    elif campaign_id:
+        run_ids = await pool.fetch("select id from public.campaign_runs where campaign_id=$1::uuid", campaign_id)
+        for row in run_ids:
+            await reconcile_deleted_provider_campaigns(settings, pool=pool, run_id=str(row["id"]), force=True)
     mappings = await _load_mappings(
         pool, campaign_id=campaign_id, run_id=run_id,
         status=["active", "scheduled", "launching"],
     )
     if not mappings:
+        deleted = await pool.fetchval("""select exists(
+            select 1 from public.instantly_campaign_mappings m
+            join public.campaign_runs r on r.id=m.run_id
+            where m.provider_deleted_at is not null
+              and ($1::uuid is null or r.campaign_id=$1::uuid)
+              and ($2::uuid is null or r.id=$2::uuid))""", campaign_id, run_id)
+        if deleted:
+            return {"status": "deleted", "campaigns_updated": 0}
         raise HTTPException(status_code=409, detail="No active or scheduled Instantly campaign was found to pause.")
 
     paused = 0
