@@ -14,11 +14,12 @@ from app.lead_eligibility import lead_eligibility_reason
 from app.instantly_sync_db import (create_campaign_mapping, get_lead_mapping_statuses,
                                    get_campaign_mapping_for_run, claim_capacity_reservation,
                                    load_sync_run_context, load_sync_lead_page,
-                                   save_lead_mappings, update_campaign_mapping)
+                                   load_active_sender_usage, save_lead_mappings, update_campaign_mapping)
 from app.integrations.instantly_client import (BadResponseError, InstantlyError,
                                                InstantlyTimeoutError, InstantlyWriteError,
                                                activate_campaign, add_campaign_leads, create_campaign,
-                                               list_campaign_leads, update_campaign_schedule)
+                                               get_campaign, list_campaign_leads, list_sending_accounts,
+                                               update_campaign_schedule)
 from app.suppression_db import get_suppressed_emails
 from app.services.risk_service import PLACEHOLDER_RE
 from app.services.email_footer import append_outreach_footer
@@ -26,8 +27,50 @@ from app.services.email_footer import append_outreach_footer
 LEGACY_SCHEDULE_TIMEZONE = "Asia/Karachi"
 
 
+def _rank_sending_accounts(accounts: list[dict[str, Any]], usage: dict[str, Any]) -> list[dict[str, Any]]:
+    """Spread concurrently launched small campaigns across available inboxes."""
+    active_states = {"active", "launching", "scheduled", "leads_synced", "syncing_leads"}
+    by_sender = usage.get("by_sender") if isinstance(usage, dict) else {}
+    by_sender = by_sender if isinstance(by_sender, dict) else {}
+
+    def rank(account: dict[str, Any]):
+        address = str(account.get("email") or "").strip().lower()
+        reservations = by_sender.get(address, [])
+        active_runs = sum(1 for reservation in reservations
+                          if str(reservation.get("status") or "").lower() in active_states)
+        reserved = sum(int(reservation.get("reserved_daily_emails") or 0) for reservation in reservations)
+        try:
+            daily_limit = int(account.get("daily_limit") or 0)
+        except (TypeError, ValueError):
+            daily_limit = 0
+        return active_runs, reserved, -daily_limit, address
+
+    return sorted(accounts, key=rank)
+
+
+def _align_time_to_half_hour(value: str, *, round_up: bool) -> str:
+    """Align a daily schedule time to Instantly's 30-minute picker options."""
+    try:
+        hour_text, minute_text = str(value).strip()[:5].split(":", 1)
+        hour, minute = int(hour_text), int(minute_text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Daily sending times must use HH:MM format.") from exc
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("Daily sending times must use a valid 24-hour clock time.")
+    remainder = minute % 30
+    if remainder:
+        minute = minute + (30 - remainder) if round_up else minute - remainder
+        if minute == 60:
+            hour += 1
+            minute = 0
+    if hour > 23:
+        raise ValueError("Daily sending start time cannot round beyond 11:30 PM.")
+    return f"{hour:02d}:{minute:02d}"
+
+
 def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]], *,
-                           sender_emails: list[str] | None = None) -> dict[str, Any]:
+                           sender_emails: list[str] | None = None,
+                           schedule_timezone_name: str | None = None) -> dict[str, Any]:
     """Build one inactive Instantly sequence using campaign step delays and merge variables."""
     if not isinstance(campaign, dict) or not str(campaign.get("name", "")).strip():
         raise ValueError("Campaign name is required for Instantly sync.")
@@ -40,7 +83,7 @@ def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]]
             end_dt = datetime.fromisoformat(str(end_at).replace("Z", "+00:00"))
             if start_dt.tzinfo is None or end_dt.tzinfo is None:
                 raise ValueError
-            schedule_timezone = ZoneInfo(str(campaign.get("timezone") or LEGACY_SCHEDULE_TIMEZONE))
+            schedule_timezone = ZoneInfo(str(schedule_timezone_name or campaign.get("timezone") or LEGACY_SCHEDULE_TIMEZONE))
             start_local = start_dt.astimezone(schedule_timezone)
             end_local = end_dt.astimezone(schedule_timezone)
             start = start_local.date()
@@ -62,12 +105,16 @@ def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]]
                       (start_local.strftime("%H:%M") if start_local else "09:00"))[:5]
     daily_end = str(campaign.get("daily_send_end") or
                     (end_local.strftime("%H:%M") if end_local else "17:00"))[:5]
+    # Instantly's schedule picker exposes half-hour slots. Round the start up
+    # and end down so the effective window never starts early or ends late.
+    daily_start = _align_time_to_half_hour(daily_start, round_up=True)
+    daily_end = _align_time_to_half_hour(daily_end, round_up=False)
     if daily_end <= daily_start:
         if has_explicit_daily_window:
             raise ValueError("Daily sending end time must be later than its start time.")
         # Preserve the old full-day provider schedule for legacy overnight
         # campaigns without the new explicit daily-window columns.
-        daily_start, daily_end = "00:00", "23:59"
+        daily_start, daily_end = "00:00", "23:30"
     configured_days = campaign.get("sending_days")
     if not isinstance(configured_days, list) or not configured_days:
         configured_days = [1, 2, 3, 4, 5]
@@ -147,7 +194,9 @@ def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]]
                 "name": "PocketPerks UK weekdays",
                 "timing": {"from": daily_start, "to": daily_end},
                 "days": {str(day): day in configured_days for day in range(7)},
-                "timezone": str(campaign.get("timezone") or LEGACY_SCHEDULE_TIMEZONE),
+                # The API's accepted timezone is configurable: Asia/Karachi
+                # while testing locally, Europe/Isle_of_Man for UK production.
+                "timezone": str(schedule_timezone_name or campaign.get("timezone") or LEGACY_SCHEDULE_TIMEZONE),
             }],
         },
         "sequences": [{"steps": sequence_steps}],
@@ -156,7 +205,7 @@ def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]]
 
 
 def build_lead_payload(lead: dict[str, Any], personalized_steps: list[dict[str, Any]],
-                       settings: Settings | None = None) -> dict[str, Any]:
+                       settings: Settings | None = None, *, allow_generated: bool = False) -> dict[str, Any]:
     """Map a fully reviewed lead and its step copy to Instantly custom variables."""
     email = lead.get("email") if isinstance(lead, dict) else None
     if not isinstance(email, str) or not email.strip():
@@ -168,8 +217,9 @@ def build_lead_payload(lead: dict[str, Any], personalized_steps: list[dict[str, 
     variables: dict[str, str] = {}
     for step in ordered:
         index = step.get("step_number")
-        if type(index) is not int or step.get("status") != "queued":
-            raise ValueError("Only a complete sequence of queued emails can be synced.")
+        allowed_statuses = {"queued", "generated"} if allow_generated else {"queued"}
+        if type(index) is not int or step.get("status") not in allowed_statuses:
+            raise ValueError("Only a complete sequence of ready emails can be synced.")
         subject, body = step.get("subject"), step.get("body")
         if not isinstance(subject, str) or not subject.strip() or not isinstance(body, str) or not body.strip():
             raise ValueError("Every queued email needs a subject and body.")
@@ -221,6 +271,20 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
     sender_emails = list(dict.fromkeys(email.strip().lower()
                                       for email in run.get("sender_account_emails", [])
                                       if isinstance(email, str) and email.strip()))
+    draft_only = bool(run.get("draft_only"))
+    if draft_only and not sender_emails:
+        accounts = await list_sending_accounts(settings)
+        ready = [account for account in accounts
+                 if str(account.get("status", "")).strip().lower() in {"1", "active", "connected"}
+                 and not account.get("setup_pending")
+                 and str(account.get("email", "")).strip()]
+        lead_count = int(run.get("total_leads") or 0)
+        desired_count = 1 if lead_count <= 20 else 2 if lead_count <= 40 else 3 if lead_count <= 60 else 4 if lead_count < 80 else 5
+        sender_usage = await load_active_sender_usage(settings,pool=pool)
+        ready = _rank_sending_accounts(ready, sender_usage)
+        sender_emails = [str(account["email"]).strip().lower() for account in ready[:min(desired_count, len(ready))]]
+        if not sender_emails:
+            raise HTTPException(status_code=409, detail="No active, connected Instantly inboxes are available for this run.")
     if not sender_emails:
         raise RuntimeError("No sending inbox was selected before this run; no Instantly campaign was created.")
     existing_mapping=await get_campaign_mapping_for_run(settings,run_id,pool=pool)
@@ -237,7 +301,6 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
         raise RuntimeError("This run has a different saved Instantly sender selection; reconcile it before retrying.")
     provider_campaign_id = mapping.get("instantly_campaign_id")
     provider_campaign_was_active = mapping.get("status") == "active"
-    campaign_was_created = False
     if mapping.get("status") == "launching":
         return {"run_id": run_id, "instantly_campaign_id": provider_campaign_id,
                 "synced": 0, "skipped": 0, "failed": 0, "unknown": 0,
@@ -253,14 +316,23 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
             "Some provider lead outcomes need reconciliation; they will be checked before retry.",
             "No eligible leads synced to Instantly.",
             "Campaign start timestamp is required for automatic launch.",
+            "Instantly schedule was not confirmed; retrying the same campaign before lead sync.",
         }
     )
+    retryable_rejected_create = (
+        mapping.get("status") == "failed"
+        and not provider_campaign_id
+        and str(mapping.get("error_detail") or "").startswith("Instantly rejected campaign creation (HTTP 400):")
+    )
+    retryable_sync_failure = retryable_sync_failure or retryable_rejected_create
     if mapping.get("status") == "failed" and not retryable_sync_failure:
         raise RuntimeError("Instantly campaign mapping is failed; reconcile provider state before retrying.")
     campaign_payload = build_campaign_payload(campaign, campaign["steps"],
-                                              sender_emails=sender_emails)
+                                              sender_emails=sender_emails,
+                                              schedule_timezone_name=getattr(
+                                                  settings, "instantly_schedule_timezone", LEGACY_SCHEDULE_TIMEZONE))
     if not provider_campaign_id:
-        if mapping.get("status") == "failed":
+        if mapping.get("status") == "failed" and not retryable_rejected_create:
             raise RuntimeError("Instantly campaign creation needs manual reconciliation before retry.")
         try:
             created = await create_campaign(campaign_payload, settings)
@@ -288,7 +360,38 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
         await update_campaign_mapping(settings, mapping["id"], {
             "instantly_campaign_id": provider_campaign_id, "status": "draft_created", "error_detail": None,
         },pool=pool)
-        campaign_was_created = True
+
+    # Apply the schedule explicitly through Instantly's campaign update API as
+    # well as including it in campaign creation. This keeps all custom-window
+    # fields (especially timing.to) persisted before leads are added or the
+    # campaign can be activated. Never rewrite a campaign already active in
+    # Instantly; its schedule is then operator-controlled.
+    if not provider_campaign_was_active:
+        try:
+            await update_campaign_schedule(provider_campaign_id, campaign_payload["name"],
+                                           campaign_payload["campaign_schedule"], settings)
+            saved_campaign = await get_campaign(provider_campaign_id, settings)
+            expected_schedule = campaign_payload["campaign_schedule"]
+            saved_schedule = saved_campaign.get("campaign_schedule") if saved_campaign else None
+            expected_entry = (expected_schedule.get("schedules") or [{}])[0]
+            saved_entry = (saved_schedule.get("schedules") or [{}])[0] if isinstance(saved_schedule, dict) else {}
+            expected_timing = expected_entry.get("timing") or {}
+            saved_timing = saved_entry.get("timing") or {}
+            if (saved_schedule is None
+                    or saved_schedule.get("start_date") != expected_schedule.get("start_date")
+                    or saved_schedule.get("end_date") != expected_schedule.get("end_date")
+                    or saved_entry.get("timezone") != expected_entry.get("timezone")
+                    or saved_timing.get("from") != expected_timing.get("from")
+                    or saved_timing.get("to") != expected_timing.get("to")
+                    or saved_entry.get("days") != expected_entry.get("days")):
+                raise RuntimeError("Instantly schedule read-back did not match the requested fields.")
+        except Exception as exc:
+            await update_campaign_mapping(settings, mapping["id"], {
+                "instantly_campaign_id": provider_campaign_id,
+                "status": "failed",
+                "error_detail": "Instantly schedule was not confirmed; retrying the same campaign before lead sync.",
+            },pool=pool)
+            raise RuntimeError("Instantly campaign schedule was not confirmed; lead sync was stopped safely.") from exc
 
     counts = {"synced": 0, "skipped": 0, "failed": 0, "unknown": 0}
     held_for_review = 0
@@ -330,8 +433,9 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
             emails = sorted(lead.get("personalized_steps", []), key=lambda item: item.get("step_number") or 0)
             automatic_emails = [item for item in emails if item.get("trigger_type", "scheduled") != "after_conversation"]
             # A lead with even one review-required, missing, or failed step is held out.
+            expected_status = "queued"
             if (len(automatic_emails) != step_count
-                    or any(item.get("status") != "queued" for item in automatic_emails)):
+                    or any(item.get("status") != expected_status for item in automatic_emails)):
                 counts["skipped"] += 1
                 held_for_review += 1
                 held_mapping_rows.append({"lead_id": str(lead["id"]), "status": "pending",
@@ -452,12 +556,9 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
             break
 
     unresolved = counts["unknown"] + counts["failed"]
-    waiting_for_review = held_for_review > 0 and counts["synced"] == 0 and not unresolved
-    if counts["synced"] > 0 and not provider_campaign_was_active and not campaign_was_created:
-        # Existing drafts may have been created by an older backend with a
-        # default send window. Align the provider schedule before auto-launch.
-        await update_campaign_schedule(provider_campaign_id, campaign_payload["name"],
-                                       campaign_payload["campaign_schedule"], settings)
+    # Risk-held leads must not block eligible LOW-risk leads from launching.
+    # If no lead is eligible yet, keep the provider campaign awaiting review.
+    waiting_for_review = held_for_review > 0 and counts["synced"] < 1 and not unresolved
     await update_campaign_mapping(settings, mapping["id"], {
         "status": "active" if provider_campaign_was_active else "failed" if unresolved
         else "awaiting_review" if waiting_for_review else "leads_synced",

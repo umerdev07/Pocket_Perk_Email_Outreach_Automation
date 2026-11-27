@@ -21,6 +21,7 @@ type RunDetail = {
   pending_review_emails: number;
   bounced_emails: number;
   cancelled_after_bounce: number;
+  stopped_after_reply_emails: number;
   not_added_emails: number;
   sync_status: string;
   sync_error?: string | null;
@@ -202,7 +203,7 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
   const emailStatusColors: Record<string, string> = {
     generated: "#aab5ae", pending_review: "#d5a23d", approved: "#7390d4", queued: "#d5a23d", not_added: "#8d6db5",
     sent: "#16843c", sent_test: "#6eaecb", failed: "#cc5552", rejected: "#934c73",
-    bounced: "#bd3d3d", cancelled: "#87938c",
+    bounced: "#bd3d3d", cancelled: "#bd3d3d", stopped_reply: "#6d829b",
   };
   const emailStatuses = activity?.email_status?.filter(item => item.count > 0) || [];
   const emailStatusTotal = emailStatuses.reduce((total, item) => total + item.count, 0);
@@ -214,7 +215,8 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
     sent_test: "Test sent",
     failed: "Could not send",
     bounced: "Bounced",
-    cancelled: "Stopped after bounce",
+    cancelled: "Stopped · bounced",
+    stopped_reply: "Stopped · reply received",
     not_added: "Not added to campaign",
   }[value] || value.replace(/_/g, " ").replace(/^./, letter => letter.toUpperCase()));
   const runStatusLabel = (run: { status: string; sync_status: string }) => {
@@ -320,7 +322,8 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
             <div><small>Confirmed sent</small><b>{selectedRunDetail.sent_emails}</b></div>
             <div><small>Needs review</small><b>{selectedRunDetail.pending_review_emails}</b></div>
             {selectedRunDetail.bounced_emails > 0 && <div className="latest-run-warning"><small>Bounced</small><b>{selectedRunDetail.bounced_emails}</b></div>}
-            {selectedRunDetail.cancelled_after_bounce > 0 && <div><small>Follow-ups stopped</small><b>{selectedRunDetail.cancelled_after_bounce}</b></div>}
+            {selectedRunDetail.cancelled_after_bounce > 0 && <div><small>Stopped · bounced</small><b>{selectedRunDetail.cancelled_after_bounce}</b></div>}
+            {selectedRunDetail.stopped_after_reply_emails > 0 && <div><small>Stopped · reply received</small><b>{selectedRunDetail.stopped_after_reply_emails}</b></div>}
             {selectedRunDetail.failed_emails + selectedRunDetail.failed_leads > 0 &&
               <div className="latest-run-warning"><small>Failed</small><b>{selectedRunDetail.failed_emails + selectedRunDetail.failed_leads}</b></div>}
           </div>

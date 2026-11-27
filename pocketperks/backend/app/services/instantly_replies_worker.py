@@ -5,6 +5,7 @@ import logging
 from app.config import Settings
 from app.instantly_replies_service import sync_recent_replies
 from app.instantly_sent_sync_service import sync_sent_email_statuses
+from app.services.instantly_campaign_lifecycle import reconcile_completed_campaigns
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 60
@@ -29,6 +30,7 @@ async def run_instantly_replies_worker(settings: Settings, pool=None) -> None:
                 result = await sync_recent_replies(settings, max_pages=1,pool=pool)
                 if result["saved"]:
                     logger.info("Saved %s new Instantly reply/replies.", result["saved"])
+                    await reconcile_completed_campaigns(settings,pool=pool)
             await asyncio.sleep(POLL_SECONDS)
         except asyncio.CancelledError:
             raise

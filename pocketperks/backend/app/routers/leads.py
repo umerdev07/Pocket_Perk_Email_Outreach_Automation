@@ -108,6 +108,14 @@ async def list_lead_batches(request: Request):
     return await leads_postgres.list_batches(pool)
 
 
+@batch_router.get("/api/delivery-progress")
+async def get_delivery_progress(request: Request):
+    pool = getattr(request.app.state, "postgres_pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail="Lead storage is temporarily unavailable.")
+    return await leads_postgres.delivery_progress(pool)
+
+
 @batch_router.get("/api/lead-batches/{batch_id}/report")
 async def get_lead_batch_report(batch_id: UUID, limit: int = Query(default=10, ge=1, le=10),
                                request: Request = None):
@@ -290,7 +298,9 @@ async def _import_lead_content(filename: str, content: bytes, request: Request) 
         if len(preview) < 20:
             preview.append({k: v for k, v in row.items() if k != "row"})
     batch_id = await leads_postgres.persist_import(pool, filename, rows, counts)
-    return {"batch_id": batch_id, "preview": preview, "summary": counts, "total_rows": len(rows)}
+    automation = await leads_postgres.auto_draft_run_summary(pool, batch_id)
+    return {"batch_id": batch_id, "preview": preview, "summary": counts, "total_rows": len(rows),
+            "automatic_personalization": automation}
 
 
 @integration_router.post("/leads/import")

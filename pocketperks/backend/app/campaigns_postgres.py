@@ -3,6 +3,17 @@
 import json
 
 
+async def _set_template_category(conn, campaign_id: str, category: str | None) -> None:
+    try:
+        await conn.execute("update public.campaigns set template_category=$2 where id=$1::uuid",
+                           campaign_id, category)
+    except Exception as exc:
+        if getattr(exc, "sqlstate", None) == "23505":
+            from fastapi import HTTPException
+            raise HTTPException(status_code=409, detail="A campaign is already mapped to this automatic lead category.") from exc
+        raise
+
+
 async def create_campaign(pool, campaign: dict, contexts: list[str], delays: list[int], triggers: list[str]) -> dict:
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -17,7 +28,10 @@ async def create_campaign(pool, campaign: dict, contexts: list[str], delays: lis
             for step, trigger in zip(result["steps"], triggers, strict=True):
                 step["trigger_type"] = trigger
             await conn.execute("update public.campaigns set daily_email_limit=$2 where id=$1::uuid", result["id"], int(campaign.get("daily_email_limit", 100)))
+            if campaign.get("template_category"):
+                await _set_template_category(conn, result["id"], campaign["template_category"])
             result["daily_email_limit"] = int(campaign.get("daily_email_limit", 100))
+            result["template_category"] = campaign.get("template_category")
             return result
 
 
@@ -97,6 +111,8 @@ async def update_campaign(pool, campaign_id: str, campaign: dict, contexts: list
                     campaign_id,campaign["start_at"],campaign["end_at"],campaign["timezone"],
                     campaign["daily_send_start"],campaign["daily_send_end"],campaign["sending_days"],
                     int(campaign.get("daily_email_limit",100)))
+                if "template_category" in campaign:
+                    await _set_template_category(conn, campaign_id, campaign["template_category"])
                 return {"updated":True,"drafts_changed":False,"id":campaign_id}
 
             result = await conn.fetchval("select public.update_campaign_with_schedule($1::uuid,$2::jsonb,$3::jsonb,$4::jsonb)",
@@ -113,6 +129,8 @@ async def update_campaign(pool, campaign_id: str, campaign: dict, contexts: list
                 raise HTTPException(status_code=status, detail=detail)
             if result.get("updated"):
                 await conn.execute("update public.campaigns set daily_email_limit=$2 where id=$1::uuid", campaign_id, int(campaign.get("daily_email_limit", 100)))
+                if "template_category" in campaign:
+                    await _set_template_category(conn, campaign_id, campaign["template_category"])
                 updates = [{"step_id": s["id"], "trigger_type": t} for i,(s,t) in enumerate(zip(result["steps"],triggers,strict=True)) if i]
                 if updates:
                     await conn.fetchval("select public.set_campaign_step_triggers($1::jsonb)", updates)

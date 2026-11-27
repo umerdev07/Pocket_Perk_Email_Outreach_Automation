@@ -12,7 +12,8 @@ async def _load_mappings(pool, *, campaign_id=None, run_id=None, status):
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """select m.id,m.run_id,m.instantly_campaign_id,m.status,
-                      c.start_at,coalesce(r.schedule_end_at,c.end_at) end_at
+                      coalesce(r.schedule_start_at,c.start_at) start_at,
+                      coalesce(r.schedule_end_at,c.end_at) end_at
                  from public.instantly_campaign_mappings m
                  join public.campaign_runs r on r.id=m.run_id
                  join public.campaigns c on c.id=r.campaign_id
@@ -85,7 +86,8 @@ async def resume_campaigns(settings, pool, *, campaign_id=None, run_id=None):
     now = datetime.now(UTC)
     for mapping in mappings:
         async with campaign_control_lock(pool, str(mapping["id"])) as conn:
-            current = await conn.fetchrow("""select m.status,m.instantly_campaign_id,c.start_at,
+            current = await conn.fetchrow("""select m.status,m.instantly_campaign_id,
+                    coalesce(r.schedule_start_at,c.start_at) start_at,
                     coalesce(r.schedule_end_at,c.end_at) end_at
                 from public.instantly_campaign_mappings m
                 join public.campaign_runs r on r.id=m.run_id

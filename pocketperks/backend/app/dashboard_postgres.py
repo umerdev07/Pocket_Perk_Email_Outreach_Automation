@@ -16,7 +16,10 @@ async def get_dashboard_run_detail(pool, run_id: str) -> dict:
                 count(pe.id) filter(where pe.status='failed') failed_emails,
                 count(pe.id) filter(where pe.status='pending_review') pending_review_emails,
                 count(pe.id) filter(where pe.status='bounced') bounced_emails,
-                count(pe.id) filter(where pe.status='cancelled') cancelled_after_bounce
+                count(pe.id) filter(where pe.status='cancelled'
+                    and lower(coalesce(pe.send_error,'')) not like 'stopped after recipient reply%') cancelled_after_bounce,
+                count(pe.id) filter(where pe.status='stopped_reply' or
+                    (pe.status='cancelled' and lower(coalesce(pe.send_error,'')) like 'stopped after recipient reply%')) stopped_after_reply_emails
             from public.campaign_runs r join public.campaigns c on c.id=r.campaign_id
             left join public.instantly_campaign_mappings m on m.run_id=r.id
             left join public.personalized_emails pe on pe.run_id=r.id
@@ -27,7 +30,7 @@ async def get_dashboard_run_detail(pool, run_id: str) -> dict:
     return {"run_id":str(d["id"]),"campaign_id":str(d["campaign_id"]),"batch_id":str(d["batch_id"]),
         "campaign_name":d["name"],"status":d["status"],"total_leads":d["total_leads"],"processed":d["processed"],
         "skipped":d["skipped"],"failed_leads":d["failed"],"created_at":d["created_at"],"finished_at":d["finished_at"],
-        **{k:int(d[k] or 0) for k in ("queued_emails","not_added_emails","sent_emails","failed_emails","pending_review_emails","bounced_emails","cancelled_after_bounce")},
+        **{k:int(d[k] or 0) for k in ("queued_emails","not_added_emails","sent_emails","failed_emails","pending_review_emails","bounced_emails","cancelled_after_bounce","stopped_after_reply_emails")},
         "sync_status":d["sync_status"],"sync_error":d["sync_error"]}
 
 
@@ -65,10 +68,12 @@ async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dic
               coalesce(e.queued,0) queued,coalesce(e.not_added,0) not_added,coalesce(b.n,0) bounced
               from days left join l using(d) left join r using(d) left join e using(d) left join b using(d) order by d""",activity_days)
         statuses=await conn.fetch("select status,count(*)::int n from public.campaigns group by status")
-        email_status=await conn.fetch("""select pe.status,count(*)::int n from public.personalized_emails pe
+        email_status=await conn.fetch("""select case when pe.status='cancelled'
+                and lower(coalesce(pe.send_error,'')) like 'stopped after recipient reply%'
+                then 'stopped_reply' else pe.status end status,count(*)::int n from public.personalized_emails pe
             where pe.status<>'queued' or not exists(select 1 from public.instantly_campaign_mappings cm
                 where cm.run_id=pe.run_id and cm.provider_deleted_at is not null)
-            group by pe.status""")
+            group by 1""")
         recent=await conn.fetch("""select r.id,r.campaign_id,c.name,r.status,r.total_leads,r.created_at,
             case when m.provider_deleted_at is not null then 'deleted' else coalesce(m.status,'not_started') end sync_status,
             case when m.provider_deleted_at is not null then 'This campaign was deleted from Instantly.' else m.error_detail end sync_error

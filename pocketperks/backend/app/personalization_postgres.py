@@ -5,7 +5,7 @@ from fastapi import HTTPException
 async def load_run_context(pool, run_id: str) -> dict:
     async with pool.acquire() as conn:
         run = await conn.fetchrow(
-            "select id,campaign_id,batch_id,total_leads from public.campaign_runs where id=$1::uuid",
+            "select id,campaign_id,batch_id,total_leads,draft_only,lead_category,template_category from public.campaign_runs where id=$1::uuid",
             run_id,
         )
         if not run:
@@ -36,13 +36,33 @@ async def load_run_context(pool, run_id: str) -> dict:
     return {"run": dict(run), "campaign": {**dict(campaign), "steps": steps}}
 
 
-async def load_lead_page(pool, batch_id: str, *, offset: int, limit: int) -> list[dict]:
+async def load_lead_page(pool, batch_id: str, *, offset: int, limit: int,
+                         category_filter: str | None = None,
+                         raw_category_filter: str | None = None) -> list[dict]:
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """select id,business_name,first_name,business_category,email,city,website,
                       verification_result,quality_flags
-                 from public.leads where batch_id=$1::uuid order by id limit $2 offset $3""",
-            batch_id, limit, offset,
+                 from public.leads where batch_id=$1::uuid
+                   and (($4::text is null)
+                     or ($4='cafe' and (lower(coalesce(business_category,'')) like '%cafe%'
+                                          or lower(coalesce(business_category,'')) like '%café%'
+                                          or lower(coalesce(business_category,'')) like '%coffee%'))
+                     or ($4='pub' and (lower(coalesce(business_category,'')) like '%pub%'
+                                        or lower(coalesce(business_category,'')) like '%freehouse%'
+                                        or lower(coalesce(business_category,'')) like '%free house%'
+                                        or lower(coalesce(business_category,'')) like '%ale house%'
+                                        or lower(coalesce(business_category,'')) like '%micropub%'
+                                        or lower(coalesce(business_category,'')) like '%tavern%'
+                                        or lower(coalesce(business_category,'')) like '%inn%'))
+                     or ($4='salon' and (lower(coalesce(business_category,'')) like '%beauty%'
+                                          or lower(coalesce(business_category,'')) like '%salon%'
+                                          or lower(coalesce(business_category,'')) like '%aesthetic%'
+                                          or lower(coalesce(business_category,'')) like '%skin clinic%'
+                                          or lower(coalesce(business_category,'')) like '%nail%'))
+                     or ($4 not in ('cafe','pub','salon') and lower(coalesce(business_category,''))=lower(coalesce($5,''))))
+                 order by id limit $2 offset $3""",
+            batch_id, limit, offset, category_filter, raw_category_filter,
         )
     return [dict(row) for row in rows]
 
@@ -54,7 +74,9 @@ async def get_run_personalized_emails(pool, run_id: str, *, limit: int, offset: 
             raise HTTPException(status_code=404, detail="Campaign run not found.")
         total = await conn.fetchval("select count(*) from public.personalized_emails where run_id=$1::uuid", run_id)
         rows = await conn.fetch(
-            """select pe.id,pe.lead_id,pe.step_id,pe.subject,pe.body,pe.status,pe.manual_send_state,
+            """select pe.id,pe.lead_id,pe.step_id,pe.subject,pe.body,
+                      case when pe.status='cancelled' and lower(coalesce(pe.send_error,'')) like 'stopped after recipient reply%'
+                           then 'stopped_reply' else pe.status end status,pe.manual_send_state,
                       pe.risk_level,pe.risk_reason,pe.created_at,
                       l.business_name,l.first_name,l.email,s.step_number,s.context,s.trigger_type
                  from public.personalized_emails pe
@@ -80,7 +102,9 @@ async def get_run_lead_personalized_emails(pool, run_id: str, lead_id: str) -> d
             lead_id,
         )
         rows = await conn.fetch(
-            """select pe.id,pe.lead_id,pe.step_id,pe.subject,pe.body,pe.status,pe.manual_send_state,
+            """select pe.id,pe.lead_id,pe.step_id,pe.subject,pe.body,
+                      case when pe.status='cancelled' and lower(coalesce(pe.send_error,'')) like 'stopped after recipient reply%'
+                           then 'stopped_reply' else pe.status end status,pe.manual_send_state,
                       pe.risk_level,pe.risk_reason,pe.created_at,s.step_number,s.context,s.trigger_type
                  from public.personalized_emails pe join public.campaign_steps s on s.id=pe.step_id
                 where pe.run_id=$1::uuid and pe.lead_id=$2::uuid order by s.step_number limit 10""",

@@ -37,7 +37,7 @@ async def reconcile_deleted_provider_campaigns(settings: Settings, pool=None, *,
 
 
 async def reconcile_completed_campaigns(settings: Settings, pool=None) -> int:
-    """Mirror provider-confirmed completed status for active local mappings."""
+    """Mirror provider completion and finish exhausted replied/sent sequences."""
     mappings = await load_active_campaign_windows(settings,pool=pool)
     reconciled = 0
     semaphore = asyncio.Semaphore(5)
@@ -49,14 +49,66 @@ async def reconcile_completed_campaigns(settings: Settings, pool=None) -> int:
         async with semaphore:
             try:
                 provider_campaign = await get_campaign(str(campaign_id), settings)
-                # Instantly API v2 campaign status 3 means Completed. Do not infer
-                # completion from sends/replies locally; only persist provider truth.
                 if provider_campaign and provider_campaign.get("status") in (3, "3"):
                     await update_campaign_mapping(settings, str(mapping["id"]), {
                         "status": "completed", "error_detail": None,
                     },pool=pool)
                     logger.info("Reconciled completed Instantly campaign (mapping_id=%s).", mapping["id"])
                     return 1
+                # Instantly stops an individual lead's sequence on reply, but it
+                # can leave the campaign itself active after every local sequence
+                # has ended. Pause that empty campaign so provider and dashboard
+                # active counts converge. Recheck under the same lock as user
+                # pause/resume before writing provider state.
+                if (provider_campaign and mapping.get("status") == "active"
+                        and (int(mapping.get("finished_emails") or 0) > 0
+                             or int(mapping.get("reply_count") or 0) > 0)
+                        and int(mapping.get("unresolved_leads") or 0) == 0):
+                    async with campaign_control_lock(pool, str(mapping["id"])) as conn:
+                        current = await conn.fetchrow("""select status,run_id from public.instantly_campaign_mappings
+                            where id=$1::uuid""", str(mapping["id"]))
+                        if not current or current["status"] != "active":
+                            return 0
+                        # Backfill reply handling for replies saved by an older
+                        # backend before local follow-up cancellation was added.
+                        await conn.execute("""update public.personalized_emails pe set status='stopped_reply',
+                            send_error='Stopped after recipient reply.' from public.campaign_steps s
+                            where pe.step_id=s.id and pe.run_id=$2::uuid and pe.status='queued'
+                              and s.trigger_type<>'after_conversation' and exists(
+                                select 1 from public.instantly_lead_mappings lm
+                                join public.campaign_runs r on r.id=pe.run_id
+                                join public.replies rep on rep.campaign_id=r.campaign_id and rep.lead_id=pe.lead_id
+                                where lm.campaign_mapping_id=$1::uuid and lm.lead_id=pe.lead_id
+                                  and lm.status='synced')""", str(mapping["id"]), current["run_id"])
+                        state = await conn.fetchrow("""select
+                            exists(select 1 from public.personalized_emails pe
+                              join public.instantly_lead_mappings lm on lm.campaign_mapping_id=$1::uuid
+                                and lm.lead_id=pe.lead_id and lm.status='synced'
+                              join public.campaign_steps s on s.id=pe.step_id
+                              where pe.run_id=$2::uuid and pe.status='queued'
+                                and s.trigger_type<>'after_conversation') pending,
+                            exists(select 1 from public.personalized_emails pe
+                              join public.instantly_lead_mappings lm on lm.campaign_mapping_id=$1::uuid
+                                and lm.lead_id=pe.lead_id and lm.status='synced'
+                              where pe.run_id=$2::uuid and pe.status in ('sent','sent_test','cancelled','stopped_reply','bounced')) finished,
+                            exists(select 1 from public.instantly_lead_mappings
+                              where campaign_mapping_id=$1::uuid and status in ('pending','unknown')) unresolved""",
+                            str(mapping["id"]), current["run_id"])
+                        if state and not state["pending"] and state["finished"] and not state["unresolved"]:
+                            status = provider_campaign.get("status")
+                            if status in (1, "1", "active"):
+                                await pause_campaign(str(campaign_id), settings)
+                            elif status not in (2, "2", "paused", 3, "3", "completed"):
+                                return 0
+                            await conn.execute("""update public.instantly_campaign_mappings
+                                set status='completed',error_detail=null,updated_at=now() where id=$1::uuid""",
+                                str(mapping["id"]))
+                            await conn.execute("""update public.campaign_capacity_reservations
+                                set state='completed',updated_at=now() where run_id=$1::uuid""",
+                                str(current["run_id"]))
+                            logger.info("Paused exhausted Instantly campaign after all lead sequences finished (mapping_id=%s).",
+                                        mapping["id"])
+                            return 1
             except Exception as exc:
                 # A transient provider failure must not hide an active campaign or
                 # block scheduled activation/end-time enforcement.
@@ -110,7 +162,8 @@ async def activate_scheduled_campaigns(settings: Settings, pool=None) -> int:
         # from a stale scheduler snapshot.
         async with campaign_control_lock(pool, str(mapping["id"])) as conn:
             current = await conn.fetchrow("""select m.status,m.instantly_campaign_id,m.sender_account_emails,
-                    c.start_at,coalesce(r.schedule_end_at,c.end_at) end_at
+                    coalesce(r.schedule_start_at,c.start_at) start_at,
+                    coalesce(r.schedule_end_at,c.end_at) end_at
                 from public.instantly_campaign_mappings m
                 join public.campaign_runs r on r.id=m.run_id
                 join public.campaigns c on c.id=r.campaign_id

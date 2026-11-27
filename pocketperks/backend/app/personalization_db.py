@@ -16,9 +16,12 @@ async def load_run_context(settings: Settings, run_id: str, pool=None) -> dict:
     return await fn(_require_pool(pool), run_id)
 
 
-async def load_lead_page(settings: Settings, batch_id: str, *, offset: int, limit: int, pool=None) -> list[dict]:
+async def load_lead_page(settings: Settings, batch_id: str, *, offset: int, limit: int,
+                         category_filter: str | None = None, raw_category_filter: str | None = None,
+                         pool=None) -> list[dict]:
     from app.personalization_postgres import load_lead_page as fn
-    return await fn(_require_pool(pool), batch_id, offset=offset, limit=limit)
+    return await fn(_require_pool(pool), batch_id, offset=offset, limit=limit,
+                    category_filter=category_filter, raw_category_filter=raw_category_filter)
 
 
 async def get_run_personalized_emails(settings: Settings, run_id: str, *, limit: int, offset: int, pool=None) -> dict:

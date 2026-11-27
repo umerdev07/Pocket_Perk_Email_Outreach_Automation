@@ -6,6 +6,7 @@ from app.config import Settings
 from app.bounce_db import save_bounce_event
 from app.instantly_replies_service import sync_recent_replies
 from app.instantly_sent_sync_service import sync_sent_email_statuses
+from app.services.instantly_campaign_lifecycle import reconcile_completed_campaigns
 from app.replies_db import save_received_replies
 from app.suppression_db import normalize_email, save_suppressions
 from app.webhook_db import claim_instantly_webhooks, finish_instantly_webhook
@@ -22,7 +23,9 @@ async def _process_event(settings: Settings, payload: dict, event_key: str | Non
     if event_type in {"reply_received", "auto_reply_received", "email_reply_received"}:
         # The provider inbox read is authoritative; this also picks up full
         # message bodies and lets existing STOP detection run before cursor advance.
-        await sync_recent_replies(settings, max_pages=5,pool=pool)
+        result = await sync_recent_replies(settings, max_pages=5,pool=pool)
+        if result["saved"]:
+            await reconcile_completed_campaigns(settings,pool=pool)
         return
     if event_type == "email_sent":
         await sync_sent_email_statuses(settings,pool=pool)

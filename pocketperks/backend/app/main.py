@@ -11,6 +11,7 @@ from fastapi import HTTPException as FastAPIHTTPException
 from app.config import Settings, get_settings
 from app.db import check_database
 from app.postgres import check_pool, open_pool
+from app.automatic_campaign_templates import ensure_default_templates
 from app.auth import allowed_roles, authenticate_request
 from app.routers.leads import batch_router, integration_router as leads_integration_router, router as leads_router
 from app.routers.auth import router as auth_router
@@ -42,6 +43,7 @@ def create_app(*, auth_enabled: bool = True, queue_worker_enabled: bool = False)
             raise RuntimeError("DATABASE_URL is required. PocketPerks runs on PostgreSQL only.")
         if settings.database_url.strip():
             app.state.postgres_pool = await open_pool(settings.database_url)
+            await ensure_default_templates(app.state.postgres_pool)
         if queue_worker_enabled:
             worker_tasks.append(asyncio.create_task(
                 run_campaign_queue_worker(settings,app.state.postgres_pool), name="pocketperks-personalization-worker"))

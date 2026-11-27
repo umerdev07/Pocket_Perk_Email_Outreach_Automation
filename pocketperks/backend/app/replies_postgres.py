@@ -53,8 +53,9 @@ async def save_received_replies(pool, emails):
             lead_email=str(item.get("lead") or sender or "").strip().lower()
             if not isinstance(provider_id,str) or not provider_id or not isinstance(sender,str) or not sender.strip():continue
             lead=await conn.fetchrow("select id,email from public.leads where email=$1",lead_email)
-            campaign_id=await conn.fetchval("""select r.campaign_id from public.instantly_campaign_mappings m
+            mapping=await conn.fetchrow("""select m.id mapping_id,m.run_id,r.campaign_id from public.instantly_campaign_mappings m
                 join public.campaign_runs r on r.id=m.run_id where m.instantly_campaign_id=$1""",str(item.get("campaign_id") or ""))
+            campaign_id=mapping["campaign_id"] if mapping else None
             body_obj=item.get("body") if isinstance(item.get("body"),dict) else {}
             body=body_obj.get("text") or item.get("content_preview") or "(Reply body unavailable in provider response.)"
             received=item.get("timestamp_email") or item.get("timestamp_created")
@@ -67,6 +68,15 @@ async def save_received_replies(pool, emails):
                 str(item.get("subject") or "(no subject)")[:500],str(body)[:20000],provider_id,received_at,
                 "new" if item.get("is_unread") else "read")
             if inserted:pending.append(inserted)
+            # Instantly's stop_on_reply setting halts the provider sequence, but
+            # PocketPerks must also retire its locally queued follow-ups so the
+            # activity view and global waiting-to-send count agree with delivery.
+            if lead and mapping:
+                await conn.execute("""update public.personalized_emails pe set status='stopped_reply',
+                    send_error='Stopped after recipient reply.' from public.campaign_steps s
+                    where pe.step_id=s.id and pe.run_id=$1::uuid and pe.lead_id=$2::uuid
+                      and pe.status='queued' and s.trigger_type<>'after_conversation'""",
+                    mapping["run_id"],lead["id"])
             normalized=(lead["email"] if lead else lead_email).lower()
             if normalized and _explicit_opt_out(str(body)):
                 optouts.append({"email":normalized,"source":"reply_auto","reason":"Recipient explicitly requested no further email.",

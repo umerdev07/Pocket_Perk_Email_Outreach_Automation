@@ -7,6 +7,7 @@ from weakref import WeakKeyDictionary
 from fastapi import HTTPException
 
 from app.config import Settings
+from app.context_validation import context_issue
 from app.lead_eligibility import lead_eligibility_reason
 from app.integrations.claude_client import ClaudeAPIError, ClaudeRateLimitedError, chat_completion_json
 from app.personalization_db import (
@@ -16,10 +17,11 @@ from app.personalization_db import (
     save_personalized_email,
     update_run_progress,
 )
-from app.services.risk_service import assess_personalized_email
+from app.services.risk_service import assess_personalized_emails
 from app.services.outreach_guidance import (APPROVED_PRODUCT_FACTS, category_for_copy, sector_guidance_for,
                                             verified_sector_for_lead)
 from app.services.outreach_copy_guard import generate_validated_copy
+from app.services.outreach_copy_guard import OutreachCopyValidationError, validate_outreach_copy
 from app.services.email_footer import append_outreach_footer
 from app.suppression_db import get_suppressed_emails
 
@@ -86,6 +88,70 @@ def _personalization_messages(campaign: dict, step: dict, lead: dict) -> list[di
             {"role": "user", "content": json.dumps(user, ensure_ascii=False)}]
 
 
+def _personalization_batch_messages(campaign: dict, steps: list[dict], lead: dict) -> list[dict]:
+    """Reuse the exact per-email rules while sharing the lead/campaign prompt once."""
+    first = _personalization_messages(campaign, steps[0], lead)
+    shared = json.loads(first[1]["content"])
+    shared.pop("email_step_context", None)
+    shared.pop("send_trigger", None)
+    shared.pop("approved_generic_draft", None)
+    shared["email_steps"] = [{
+        "step_number": step["step_number"],
+        "email_step_context": step["context"],
+        "send_trigger": step.get("trigger_type", "scheduled"),
+        "approved_generic_draft": {
+            "subject": step["draft"]["subject"], "body": step["draft"]["body"],
+        },
+    } for step in steps]
+    system = first[0]["content"].replace(
+        "Return only a JSON object with string subject and body fields.",
+        "For this request, return only a JSON object with an 'emails' array. "
+        "Return exactly one item for each requested step_number; each item must contain only "
+        "step_number (integer), subject (string), and body (string). Keep each email separate, "
+        "follow that item's own context and approved draft, and do not omit or combine steps."
+    )
+    return [{"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(shared, ensure_ascii=False)}]
+
+
+def _index_batched_copy(response: object, steps: list[dict]) -> dict[int, dict[str, str]]:
+    """Index valid response items; missing/ambiguous items are generated individually."""
+    if not isinstance(response, dict):
+        return {}
+    items = response.get("emails")
+    if not isinstance(items, list):
+        # A single-item response is accepted for compatibility; remaining steps
+        # use the original one-email generator below.
+        if (steps and isinstance(response.get("subject"), str) and response["subject"].strip()
+                and isinstance(response.get("body"), str) and response["body"].strip()):
+            return {steps[0]["step_number"]: {
+                "subject": response["subject"].strip(), "body": response["body"].strip(),
+            }}
+        return {}
+
+    expected = {step["step_number"] for step in steps}
+    indexed: dict[int, dict[str, str]] = {}
+    ambiguous: set[int] = set()
+    seen: set[int] = set()
+    for item in items:
+        if not isinstance(item, dict) or type(item.get("step_number")) is not int:
+            continue
+        number = item["step_number"]
+        if number not in expected:
+            continue
+        if number in seen:
+            ambiguous.add(number)
+            indexed.pop(number, None)
+            continue
+        seen.add(number)
+        subject, body = item.get("subject"), item.get("body")
+        if isinstance(subject, str) and subject.strip() and isinstance(body, str) and body.strip():
+            indexed[number] = {"subject": subject.strip(), "body": body.strip()}
+    for number in ambiguous:
+        indexed.pop(number, None)
+    return indexed
+
+
 def _chunks(items: list[dict], size: int) -> Iterator[list[dict]]:
     for start in range(0, len(items), size):
         yield items[start:start + size]
@@ -94,6 +160,8 @@ def _chunks(items: list[dict], size: int) -> Iterator[list[dict]]:
 def _safe_step_error(exc: Exception) -> str:
     """Expose useful known errors without leaking raw request/provider details."""
     if isinstance(exc, ClaudeAPIError):
+        return str(exc)[:300]
+    if isinstance(exc, OutreachCopyValidationError):
         return str(exc)[:300]
     if isinstance(exc, HTTPException) and isinstance(exc.detail, str):
         return exc.detail[:300]
@@ -110,39 +178,84 @@ async def _process_lead(settings: Settings, run_id: str, campaign: dict, steps: 
 
     failed_steps = []
     retryable_rate_limit = False
-    # Concurrency is bounded per lead, while the email sequence for each lead
-    # remains ordered. This avoids bursts against the free model's rate limit.
+    missing_steps = [step for step in steps if (lead["id"], step["id"]) not in existing_keys]
+    usable_steps = []
+    for step in missing_steps:
+        issue = context_issue(str(step.get("context") or ""),
+                              campaign_name=str(campaign.get("name") or ""),
+                              instructions=str(campaign.get("instructions") or ""))
+        if issue:
+            failed_steps.append({"lead_id": lead["id"], "business_name": lead.get("business_name"),
+                                 "step_number": step.get("step_number"), "reason": issue})
+        else:
+            usable_steps.append(step)
+
+    # Generate one lead's missing sequence in a single Claude request. The
+    # sequence steps remain separate, and every item still passes the original
+    # per-step validator and risk assessment before it is saved.
     async with semaphore:
-        for step in steps:
-            if (lead["id"], step["id"]) in existing_keys:
-                continue
+        generated: dict[int, dict[str, str]] = {}
+        batch_error: Exception | None = None
+        if usable_steps:
             try:
-                subject, body = await generate_validated_copy(
-                    _personalization_messages(campaign, step, lead), settings,
-                    campaign=campaign, step=step, lead=lead,
-                    generator=chat_completion_json)
+                batch_response = await chat_completion_json(
+                    _personalization_batch_messages(campaign, usable_steps, lead), settings)
+                generated = _index_batched_copy(batch_response, usable_steps)
+            except Exception as exc:
+                batch_error = exc
+
+        prepared = []
+        for step in usable_steps:
+            try:
+                if isinstance(batch_error, ClaudeRateLimitedError):
+                    raise batch_error
+                item = generated.get(step["step_number"])
+                if item and validate_outreach_copy(item["subject"], item["body"],
+                                                   campaign=campaign, step=step, lead=lead) is None:
+                    subject, body = item["subject"], item["body"]
+                else:
+                    # Missing, malformed, or invalid batch items fall back to
+                    # the established single-email generator and correction path.
+                    subject, body = await generate_validated_copy(
+                        _personalization_messages(campaign, step, lead), settings,
+                        campaign=campaign, step=step, lead=lead,
+                        generator=chat_completion_json)
                 body_text = append_outreach_footer(body, settings)
                 draft = {"subject": step["draft"]["subject"], "body": step["draft"]["body"]}
-                risk = await assess_personalized_email(subject, body_text, draft=draft, lead=lead,
-                                                       settings=settings, campaign=campaign, step=step)
-                save_payload = {
-                    "run_id": run_id, "lead_id": lead["id"], "campaign_id": campaign["id"],
-                    "step_id": step["id"], "subject": subject, "body": body_text,
-                    "risk_level": risk["risk_level"], "risk_reason": risk["risk_reason"],
-                    "send_mode": getattr(settings, "send_mode", "test"),
-                    "status": ("approved" if step.get("trigger_type") == "after_conversation" else "queued")
-                    if risk["risk_level"] == "LOW" else "pending_review",
-                }
-                if pool is None:
-                    await save_personalized_email(settings, save_payload)
-                else:
-                    await save_personalized_email(settings, save_payload, pool=pool)
+                prepared.append({"step": step, "subject": subject, "body": body_text, "draft": draft})
             except Exception as exc:
                 # A failed step marks this lead failed, but doesn't block its other
                 # steps or any other lead in this chunk.
                 failed_steps.append({"lead_id": lead["id"], "business_name": lead.get("business_name"),
                                      "step_number": step.get("step_number"), "reason": _safe_step_error(exc)})
                 retryable_rate_limit = retryable_rate_limit or isinstance(exc, ClaudeRateLimitedError)
+
+        if prepared:
+            risk_inputs = [{"subject": item["subject"], "body": item["body"], "draft": item["draft"],
+                            "lead": lead, "campaign": campaign, "step": item["step"]}
+                           for item in prepared]
+            risk_results = await assess_personalized_emails(risk_inputs, settings=settings)
+            for item, risk in zip(prepared, risk_results, strict=True):
+                step = item["step"]
+                try:
+                    save_payload = {
+                        "run_id": run_id, "lead_id": lead["id"], "campaign_id": campaign["id"],
+                        "step_id": step["id"], "subject": item["subject"], "body": item["body"],
+                        "risk_level": risk["risk_level"], "risk_reason": risk["risk_reason"],
+                        "send_mode": getattr(settings, "send_mode", "test"),
+                        # Route each email by its risk result. Category-created runs
+                        # may be marked draft_only for their origin, but that must
+                        # not send every LOW-risk email to human review.
+                        "status": (("approved" if step.get("trigger_type") == "after_conversation" else "queued")
+                                   if risk["risk_level"] == "LOW" else "pending_review"),
+                    }
+                    if pool is None:
+                        await save_personalized_email(settings, save_payload)
+                    else:
+                        await save_personalized_email(settings, save_payload, pool=pool)
+                except Exception as exc:
+                    failed_steps.append({"lead_id": lead["id"], "business_name": lead.get("business_name"),
+                                         "step_number": step.get("step_number"), "reason": _safe_step_error(exc)})
     status = "retryable_rate_limit" if retryable_rate_limit else ("failed" if failed_steps else "processed")
     return status, failed_steps or None
 
@@ -182,7 +295,8 @@ async def process_campaign_run(settings: Settings, run_id: str, pool=None) -> No
                     await get_existing_personalization_keys(
                     settings, run_id, [str(lead["id"]) for lead in eligible_chunk], pool=pool))
             results = await asyncio.gather(*(
-                _process_lead(settings, run_id, campaign, steps, lead, semaphore, existing_keys, pool=pool)
+                _process_lead(settings, run_id, campaign, steps, lead, semaphore, existing_keys,
+                              pool=pool)
                 for lead in eligible_chunk
             ), return_exceptions=True)
 
@@ -226,8 +340,12 @@ async def process_campaign_run(settings: Settings, run_id: str, pool=None) -> No
             db_page_size = 500
             offset = 0
             while True:
-                page = (await load_lead_page(settings, batch_id, offset=offset, limit=db_page_size) if pool is None
-                        else await load_lead_page(settings, batch_id, offset=offset, limit=db_page_size, pool=pool))
+                page = (await load_lead_page(settings, batch_id, offset=offset, limit=db_page_size,
+                                             category_filter=data["run"].get("template_category"),
+                                             raw_category_filter=data["run"].get("lead_category")) if pool is None
+                        else await load_lead_page(settings, batch_id, offset=offset, limit=db_page_size,
+                                                  category_filter=data["run"].get("template_category"),
+                                                  raw_category_filter=data["run"].get("lead_category"), pool=pool))
                 for lead_chunk in _chunks(page, settings.personalization_batch_size):
                     await process_chunk(lead_chunk)
                     if rate_limit_seen:
@@ -243,6 +361,13 @@ async def process_campaign_run(settings: Settings, run_id: str, pool=None) -> No
                 progress_args = dict(processed=processed, skipped=skipped, failed=failed,
                     skip_log=skip_log, status="failed", finished=True,
                     error_detail="Claude API rate limit persisted after retries. Incomplete email steps will be retried.",
+                    failure_log=failure_log)
+                if pool is None: await update_run_progress(settings, run_id, **progress_args)
+                else: await update_run_progress(settings, run_id, **progress_args, pool=pool)
+            elif failed or skipped:
+                progress_args = dict(processed=processed, skipped=skipped, failed=failed,
+                    skip_log=skip_log, status="failed", finished=True,
+                    error_detail="Personalization is incomplete: one or more leads were skipped or an email step failed.",
                     failure_log=failure_log)
                 if pool is None: await update_run_progress(settings, run_id, **progress_args)
                 else: await update_run_progress(settings, run_id, **progress_args, pool=pool)

@@ -49,6 +49,30 @@ def test_run_creates_linked_generated_email_per_step():
     assert progress[-1]["processed"] == 1
 
 
+def test_draft_only_run_routes_low_risk_emails_to_automatic_sync():
+    leads = [{"id": "lead-1", "business_name": "Cafe Example", "business_category": "Cafe",
+              "city": "Leeds", "website": "https://example.test"}]
+    run_context = context(leads)
+    run_context["run"]["draft_only"] = True
+    saved = []
+
+    async def save(_settings, payload):
+        saved.append(payload)
+        return payload
+
+    with patch("app.services.personalization_service.load_run_context", new=AsyncMock(return_value=run_context)), \
+         patch("app.services.personalization_service.chat_completion_json", new=AsyncMock(side_effect=[
+             {"subject": "Personal 1", "body": "A digital loyalty card for customers. Would you be open to a demo?"},
+             {"subject": "Personal 2", "body": "Following up on the digital loyalty card. Would you be open to a demo?"}])), \
+         patch("app.services.personalization_service.assess_personalized_email", new=AsyncMock(return_value={
+             "risk_level": "LOW", "risk_reason": "All checks passed."})), \
+         patch("app.services.personalization_service.save_personalized_email", new=AsyncMock(side_effect=save)), \
+         patch("app.services.personalization_service.update_run_progress", new=AsyncMock()):
+        asyncio.run(process_campaign_run(settings(), "run-1"))
+
+    assert [row["status"] for row in saved] == ["queued", "queued"]
+
+
 def test_missing_business_name_is_skipped_with_reason():
     leads = [{"id": "lead-missing", "business_name": "", "business_category": "Cafe"}]
     with patch("app.services.personalization_service.load_run_context", new=AsyncMock(return_value=context(leads))), \

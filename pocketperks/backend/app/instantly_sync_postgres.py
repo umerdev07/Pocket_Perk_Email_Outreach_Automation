@@ -5,8 +5,11 @@ from fastapi import HTTPException
 
 async def create_campaign_mapping(pool,run_id,sender_emails=None):
     async with pool.acquire() as conn:
-        row=await conn.fetchrow("""insert into public.instantly_campaign_mappings(run_id,sender_account_emails)
-            values($1::uuid,$2) on conflict(run_id) do update set run_id=excluded.run_id returning *""",run_id,sender_emails or [])
+        async with conn.transaction():
+            row=await conn.fetchrow("""insert into public.instantly_campaign_mappings(run_id,sender_account_emails)
+                values($1::uuid,$2) on conflict(run_id) do update set run_id=excluded.run_id returning *""",run_id,sender_emails or [])
+            await conn.execute("""update public.campaign_runs set sender_account_emails=$2
+                where id=$1::uuid and cardinality(sender_account_emails)=0""",run_id,sender_emails or [])
     return dict(row)
 
 
@@ -38,7 +41,7 @@ async def load_active_sender_usage(pool):
     async with pool.acquire() as conn:
         rows=await conn.fetch("""select r.id run_id,m.status,campaigns.name campaign_name,
                     reservations.requested_daily_emails,campaigns.daily_email_limit campaign_daily_cap,
-                    campaigns.timezone,campaigns.start_at,reservations.window_end end_at,
+                    campaigns.timezone,reservations.window_start start_at,reservations.window_end end_at,
                     reservations.state,r.sender_account_emails
                from public.campaign_capacity_reservations reservations
                join public.campaign_runs r on r.id=reservations.run_id
@@ -91,7 +94,8 @@ async def get_capacity_reservation(pool,run_id):
 async def load_scheduled_campaign_windows(pool):
     async with pool.acquire() as conn:
         rows=await conn.fetch("""select m.id,m.run_id,m.instantly_campaign_id,m.sender_account_emails,
-            c.start_at,coalesce(r.schedule_end_at,c.end_at) end_at from public.instantly_campaign_mappings m
+            coalesce(r.schedule_start_at,c.start_at) start_at,
+            coalesce(r.schedule_end_at,c.end_at) end_at from public.instantly_campaign_mappings m
             join public.campaign_runs r on r.id=m.run_id join public.campaigns c on c.id=r.campaign_id
             where m.status='scheduled' order by m.updated_at limit 100""")
     return [dict(r)|{"id":str(r["id"]),"run_id":str(r["run_id"])} for r in rows]
@@ -127,17 +131,21 @@ async def get_lead_mapping_statuses(pool,mapping_id,lead_ids):
 
 async def load_sync_run_context(pool,run_id):
     async with pool.acquire() as conn:
-        run=await conn.fetchrow("select id,campaign_id,batch_id,status,sender_account_emails,schedule_end_at from public.campaign_runs where id=$1::uuid",run_id)
+        run=await conn.fetchrow("""select r.id,r.campaign_id,r.batch_id,r.status,r.sender_account_emails,
+                   r.schedule_start_at,r.schedule_end_at,r.draft_only,r.total_leads,r.lead_category
+            from public.campaign_runs r where r.id=$1::uuid""",run_id)
         if not run:raise HTTPException(status_code=404,detail="Campaign run not found.")
         campaign=await conn.fetchrow("""select id,name,total_emails,start_date,end_date,start_at,end_at,timezone,daily_send_start,
             daily_send_end,sending_days,daily_email_limit,status from public.campaigns where id=$1::uuid""",run["campaign_id"])
         steps=await conn.fetch("""select s.id,s.step_number,s.delay_days,s.delay_minutes,s.trigger_type,d.id draft_id,d.status draft_status
             from public.campaign_steps s left join public.generic_drafts d on d.step_id=s.id where s.campaign_id=$1::uuid order by s.step_number""",run["campaign_id"])
     if run["status"]!="completed":raise HTTPException(status_code=409,detail="Personalization must finish before Instantly sync.")
-    if not run["sender_account_emails"]:raise HTTPException(status_code=409,detail="Select at least one Instantly sending inbox before starting this campaign.")
     if not campaign:raise HTTPException(status_code=404,detail="Campaign not found.")
     c=dict(campaign); r=dict(run)
     if c["status"]!="approved":raise HTTPException(status_code=409,detail="Campaign must remain approved before Instantly sync.")
+    if r["schedule_start_at"]:
+        c["start_at"] = r["schedule_start_at"]
+        c["start_date"] = r["schedule_start_at"].astimezone(__import__('zoneinfo').ZoneInfo(c["timezone"])).date().isoformat()
     if r["schedule_end_at"]:
         c["end_at"]=r["schedule_end_at"]
         c["end_date"]=r["schedule_end_at"].astimezone(__import__('zoneinfo').ZoneInfo(c["timezone"])).date().isoformat()
@@ -147,14 +155,31 @@ async def load_sync_run_context(pool,run_id):
         normalized.append({"id":str(step["id"]),"step_number":step["step_number"],"delay_days":step["delay_days"],"delay_minutes":step["delay_minutes"],"trigger_type":step["trigger_type"],"draft":{"id":str(step["draft_id"]),"status":step["draft_status"]}})
     if len(normalized)!=c["total_emails"] or (normalized and normalized[0]["trigger_type"]!="scheduled"):
         raise HTTPException(status_code=409,detail="Every campaign step needs an approved draft before Instantly sync.")
+    if r.get("draft_only"):
+        async with pool.acquire() as conn:
+            ready=await conn.fetchval("""select count(*) from public.leads l
+                where l.batch_id=$1::uuid and exists(
+                  select 1 from public.personalized_emails pe where pe.run_id=$2::uuid and pe.lead_id=l.id)
+                and (select count(*) from public.personalized_emails pe
+                     join public.campaign_steps s on s.id=pe.step_id
+                     where pe.run_id=$2::uuid and pe.lead_id=l.id
+                       and s.trigger_type<>'after_conversation'
+                       and pe.status in ('generated','pending_review','queued','approved'))=$3""",
+                r["batch_id"],r["id"],len([s for s in normalized if s["trigger_type"]!="after_conversation"]))
+        if int(ready or 0)!=int(r["total_leads"] or 0):
+            raise HTTPException(status_code=409,detail="Waiting until every lead in this category run has all seven personalized emails ready.")
+    if not r["sender_account_emails"] and not r.get("draft_only"):
+        raise HTTPException(status_code=409,detail="Select at least one Instantly sending inbox before starting this campaign.")
     c["steps"]=normalized
     return {"run":r,"campaign":c}
 
 
 async def load_sync_lead_page(pool,run_id,batch_id,*,offset,limit):
     async with pool.acquire() as conn:
-        leads=await conn.fetch("""select id,business_name,first_name,email,phone,website,business_category,city,verification_result,quality_flags
-            from public.leads where batch_id=$1::uuid order by id limit $2 offset $3""",batch_id,limit,offset)
+        leads=await conn.fetch("""select l.id,l.business_name,l.first_name,l.email,l.phone,l.website,l.business_category,l.city,l.verification_result,l.quality_flags
+            from public.leads l where l.batch_id=$1::uuid
+              and exists(select 1 from public.personalized_emails pe where pe.run_id=$4::uuid and pe.lead_id=l.id)
+            order by l.id limit $2 offset $3""",batch_id,limit,offset,run_id)
         result=[]
         for lead in leads:
             emails=await conn.fetch("""select pe.id,pe.lead_id,pe.step_id,pe.subject,pe.body,pe.status,pe.risk_level,s.step_number,s.trigger_type
@@ -167,7 +192,22 @@ async def load_sync_lead_page(pool,run_id,batch_id,*,offset,limit):
 
 async def load_active_campaign_windows(pool,*,limit=100):
     async with pool.acquire() as conn:
-        rows=await conn.fetch("""select m.id,m.run_id,m.instantly_campaign_id,m.status,coalesce(r.schedule_end_at,c.end_at) end_at
+        rows=await conn.fetch("""select m.id,m.run_id,m.instantly_campaign_id,m.status,coalesce(r.schedule_end_at,c.end_at) end_at,
+              (select count(*) from public.personalized_emails pe
+                 join public.instantly_lead_mappings lm on lm.campaign_mapping_id=m.id
+                   and lm.lead_id=pe.lead_id and lm.status='synced'
+                 join public.campaign_steps s on s.id=pe.step_id
+                where pe.run_id=m.run_id and pe.status='queued' and s.trigger_type<>'after_conversation') pending_emails,
+              (select count(*) from public.personalized_emails pe
+                 join public.instantly_lead_mappings lm on lm.campaign_mapping_id=m.id
+                   and lm.lead_id=pe.lead_id and lm.status='synced'
+                where pe.run_id=m.run_id and pe.status in ('sent','sent_test','cancelled','bounced')) finished_emails,
+              (select count(*) from public.instantly_lead_mappings lm
+                 where lm.campaign_mapping_id=m.id and lm.status in ('pending','unknown')) unresolved_leads,
+              (select count(*) from public.replies rep join public.campaign_runs rr on rr.id=m.run_id
+                 where rep.campaign_id=rr.campaign_id and rep.lead_id in
+                   (select lm.lead_id from public.instantly_lead_mappings lm
+                    where lm.campaign_mapping_id=m.id and lm.status='synced')) reply_count
             from public.instantly_campaign_mappings m join public.campaign_runs r on r.id=m.run_id
             join public.campaigns c on c.id=r.campaign_id where m.status=any($1::text[]) and m.instantly_campaign_id is not null
             order by m.updated_at limit $2""",["active","launching"],limit)
@@ -200,9 +240,15 @@ async def load_active_runs_with_pending_leads(pool,*,limit=100,auto_launch=False
     if auto_launch:states.append("leads_synced")
     async with pool.acquire() as conn:
         rows=await conn.fetch("""select distinct m.run_id from public.instantly_campaign_mappings m
-            where m.status=any($1::text[]) and m.instantly_campaign_id is not null and
+            where m.status=any($1::text[]) and (
+            m.instantly_campaign_id is not null or
+            (m.status='failed' and m.error_detail like '%body/campaign_schedule/schedules/0/timezone must be equal to one of the allowed values%')) and
             (m.status in ('syncing_leads','active','awaiting_review','leads_synced') or
-             m.error_detail in ('No eligible leads synced to Instantly.','Campaign start timestamp is required for automatic launch.'))
+             m.error_detail in ('No eligible leads synced to Instantly.','Campaign start timestamp is required for automatic launch.') or
+             (m.status='failed' and m.instantly_campaign_id is null and
+              m.error_detail like '%body/campaign_schedule/schedules/0/timezone must be equal to one of the allowed values%') or
+             (m.status='failed' and m.instantly_campaign_id is not null and
+              m.error_detail='Instantly schedule was not confirmed; retrying the same campaign before lead sync.'))
             order by m.run_id limit $2""",states,limit)
         # Only recovery rows with pending/unknown leads; the scheduler state is
         # included when live auto-launch is enabled.
@@ -213,5 +259,11 @@ async def load_active_runs_with_pending_leads(pool,*,limit=100,auto_launch=False
             if state=="leads_synced" and not auto_launch:continue
             pending=await conn.fetchval("select exists(select 1 from public.instantly_lead_mappings lm join public.instantly_campaign_mappings m on m.id=lm.campaign_mapping_id where m.run_id=$1 and lm.status=any(array['pending','unknown']))",row["run_id"])
             recoverable_launch_error=(state=="failed" and mapping["error_detail"]=="Campaign start timestamp is required for automatic launch.")
-            if pending or state=="leads_synced" or recoverable_launch_error:found.append(str(row["run_id"]))
+            retryable_campaign_rejection=(state=="failed" and
+                "body/campaign_schedule/schedules/0/timezone must be equal to one of the allowed values"
+                in str(mapping["error_detail"] or ""))
+            retryable_schedule_failure=(state=="failed" and
+                mapping["error_detail"]=="Instantly schedule was not confirmed; retrying the same campaign before lead sync.")
+            if pending or state=="leads_synced" or recoverable_launch_error or retryable_campaign_rejection or retryable_schedule_failure:
+                found.append(str(row["run_id"]))
     return found

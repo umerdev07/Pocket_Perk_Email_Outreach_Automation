@@ -3,11 +3,11 @@
 import { apiFetch } from "../../lib/auth";
 import { userFacingError } from "../../lib/api";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 type Batch = { id: string; file_name: string; total_rows?: number; imported_count: number; duplicate_count?: number;
   invalid_count?: number; rejected_count?: number; suppressed_count?: number; created_at?: string };
-type Lead = Record<string, string | null> & { id: string; business_name?: string; email?: string };
+type Lead = Record<string, string | null> & { id: string; business_name?: string; email?: string; emails_generated?: number; emails_expected?: number; instantly_synced?: boolean; instantly_attention?: boolean };
 type Rejected = { row: number; status: string; data?: Record<string, string> };
 type Email = { id: string; subject: string; body: string; status: string; risk_level?: string; risk_reason?: string;
   step?: { step_number?: number; context?: string }; campaign?: { name?: string } };
@@ -41,19 +41,24 @@ export default function BatchDetailsPanel({ apiBase, batch, onStart }: { apiBase
 
   useEffect(() => {
     let active = true;
-    async function load() {
-      setBusy(true); setError("");
+    let timer: ReturnType<typeof setTimeout>;
+    async function load(isRefresh = false) {
+      if (!isRefresh) { setBusy(true); setError(""); }
       try {
         const response = await apiFetch(`${apiBase}/api/lead-batches/${batch.id}/details?view=${view}&limit=50&offset=${offset}`);
         const data = await response.json() as Page & { detail?: string };
         if (!response.ok) throw new Error(data.detail || "Could not load this import’s records.");
         if (active) setPage(data);
+        const hasGenerationInProgress = view === "imported" && (data.rows as Lead[]).some(lead =>
+          Number(lead.emails_expected || 0) > Number(lead.emails_generated || 0));
+        timer = setTimeout(() => void load(true), hasGenerationInProgress ? 4000 : 30000);
       } catch (cause) {
-        if (active) setError(cause instanceof Error ? cause.message : "Could not load this import’s records.");
-      } finally { if (active) setBusy(false); }
+        if (active && !isRefresh) setError(cause instanceof Error ? cause.message : "Could not load this import’s records.");
+        if (active) timer = setTimeout(() => void load(true), 15000);
+      } finally { if (active && !isRefresh) setBusy(false); }
     }
     void load();
-    return () => { active = false; };
+    return () => { active = false; clearTimeout(timer); };
   }, [apiBase, batch.id, view, offset]);
 
   function changeView(next: "imported" | "not_imported") { setView(next); setOffset(0); setPage(null); setExpandedLead(""); }
@@ -62,20 +67,37 @@ export default function BatchDetailsPanel({ apiBase, batch, onStart }: { apiBase
     recordsScroller.current?.scrollBy({ left: direction * Math.max(260, recordsScroller.current.clientWidth * 0.75), behavior: "smooth" });
   }
 
-  async function toggleLead(leadId: string) {
-    if (expandedLead === leadId) { setExpandedLead(""); return; }
-    setExpandedLead(leadId); setEmailError(""); setSavedMessage("");
-    if (emailsByLead[leadId]) return;
-    setEmailBusy(leadId);
+  const refreshLeadEmails = useCallback(async (leadId: string, showBusy = true) => {
+    if (showBusy) setEmailBusy(leadId);
     try {
       const response = await apiFetch(`${apiBase}/api/lead-batches/${batch.id}/leads/${leadId}/personalized-emails`);
       const data = await response.json() as LeadEmails & { detail?: string };
       if (!response.ok) throw new Error(data.detail || "Could not load personalized emails for this lead.");
       setEmailsByLead(current => ({ ...current, [leadId]: data }));
     } catch (cause) {
-      setEmailError(cause instanceof Error ? cause.message : "Could not load personalized emails for this lead.");
-    } finally { setEmailBusy(""); }
+      if (showBusy) setEmailError(cause instanceof Error ? cause.message : "Could not load personalized emails for this lead.");
+    } finally { if (showBusy) setEmailBusy(""); }
+  }, [apiBase, batch.id]);
+
+  async function toggleLead(leadId: string) {
+    if (expandedLead === leadId) { setExpandedLead(""); return; }
+    setExpandedLead(leadId); setEmailError(""); setSavedMessage("");
+    await refreshLeadEmails(leadId);
   }
+
+  const expandedExpected = (page?.rows as Lead[] | undefined)?.find(lead => lead.id === expandedLead)?.emails_expected || 0;
+  const expandedGenerated = emailsByLead[expandedLead]?.items.length || 0;
+  useEffect(() => {
+    if (!expandedLead || expandedExpected <= expandedGenerated) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      await refreshLeadEmails(expandedLead, false);
+      if (active && expandedExpected > expandedGenerated) timer = setTimeout(poll, 4000);
+    };
+    timer = setTimeout(poll, 4000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [expandedLead, expandedExpected, expandedGenerated, refreshLeadEmails]);
 
   function changeEmail(leadId: string, emailId: string, field: "subject" | "body", value: string) {
     setEmailsByLead(current => {
@@ -119,7 +141,7 @@ export default function BatchDetailsPanel({ apiBase, batch, onStart }: { apiBase
       <p className="batch-page-count">Showing {first}–{last} of {page?.total.toLocaleString()} imported leads</p>
       <div className="batch-table-controls"><span>Scroll to see all lead columns</span><div><button type="button" aria-label="Scroll table left" onClick={() => scrollRecords(-1)}>←</button><button type="button" aria-label="Scroll table right" onClick={() => scrollRecords(1)}>→</button></div></div>
       <div className="table batch-record-table" ref={recordsScroller} tabIndex={0} aria-label="Imported lead records; horizontally scroll to see additional columns"><table><thead><tr>{leadColumns.map(([, label]) => <th key={label}>{label}</th>)}<th>Personalized emails</th></tr></thead><tbody>
-        {(pageRows as Lead[]).map(lead => <tr key={lead.id}>{leadColumns.map(([key]) => <td key={key}>{lead[key] || "—"}</td>)}<td><button className="batch-view-email" aria-expanded={expandedLead === lead.id} onClick={() => void toggleLead(lead.id)}>{expandedLead === lead.id ? "Hide emails" : "View Personalized Email"}</button></td></tr>)}
+        {(pageRows as Lead[]).map(lead => { const expected = Number(lead.emails_expected || 0); const generated = Number(lead.emails_generated || 0); return <tr key={lead.id}>{leadColumns.map(([key]) => <td key={key}>{lead[key] || "—"}</td>)}<td><div className="lead-email-progress"><b>{expected ? `${generated}/${expected} emails` : "Not started"}</b>{expected > 0 && <progress max={expected} value={Math.min(generated, expected)} aria-label={`${generated} of ${expected} personalized emails generated`}/>}<small>{lead.instantly_synced ? "Synced to Instantly" : lead.instantly_attention ? "Sync needs attention" : ""}</small></div><button className="batch-view-email" aria-expanded={expandedLead === lead.id} onClick={() => void toggleLead(lead.id)}>{expandedLead === lead.id ? "Hide emails" : "View Personalized Email"}</button></td></tr>; })}
       </tbody></table></div>
       {expandedLead && <section className="batch-lead-emails" aria-label="Personalized emails for selected lead">
         <div className="batch-lead-emails-heading"><div><small className="eyebrow">PERSONALIZED EMAILS</small><h3>{emailsByLead[expandedLead]?.lead.business_name || (pageRows as Lead[]).find(lead => lead.id === expandedLead)?.business_name || "Selected lead"}</h3><p>{emailsByLead[expandedLead]?.lead.email || (pageRows as Lead[]).find(lead => lead.id === expandedLead)?.email || ""}</p></div><button className="secondary-button" onClick={() => setExpandedLead("")}>Close</button></div>

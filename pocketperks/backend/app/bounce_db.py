@@ -34,16 +34,16 @@ def _bounce_type(payload: dict) -> str:
     return "unknown"
 
 
-def _event_time(payload: dict) -> str:
+def _event_time(payload: dict) -> datetime:
     for key in ("timestamp", "event_timestamp", "created_at", "timestamp_created"):
         value = payload.get(key)
         if isinstance(value, str):
             try:
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-                return (parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed).astimezone(UTC).isoformat()
+                return (parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed).astimezone(UTC)
             except ValueError:
                 pass
-    return datetime.now(UTC).isoformat()
+    return datetime.now(UTC)
 
 
 def _step_number(payload: dict) -> int | None:

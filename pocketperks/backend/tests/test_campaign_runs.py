@@ -96,3 +96,60 @@ def test_schedule_end_timestamp_is_converted_for_postgres():
         timedelta(hours=5)
     ))
     assert _schedule_end_datetime(None) is None
+
+
+def test_schedule_estimate_moves_five_pm_start_to_next_send_window_and_shortens_ten_year_end():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.campaign_runs_db import _campaign_window_estimate
+
+    campaign = {
+        "start_at": "2026-11-27T17:00:00+05:00",
+        "end_at": "2036-11-27T23:59:00+05:00",
+        "timezone": "Asia/Karachi",
+        "daily_send_start": "09:00",
+        "daily_send_end": "17:00",
+        "sending_days": [1, 2, 3, 4, 5],
+        "daily_email_limit": 100,
+        "campaign_steps": [
+            {"step_number": n, "delay_days": 0 if n == 1 else 3, "delay_minutes": 0 if n == 1 else 4320,
+             "trigger_type": "scheduled"}
+            for n in range(1, 8)
+        ],
+    }
+    estimate = _campaign_window_estimate(
+        campaign, 1, [{"daily_limit": 100, "sending_gap": 0}],
+        now=datetime(2026, 11, 27, 16, 0, tzinfo=ZoneInfo("Asia/Karachi")),
+    )
+
+    assert estimate is not None
+    assert estimate["recommended_start_at"] == "2026-11-30T09:00:00+05:00"
+    assert estimate["recommended_end_at"] == "2026-12-18T17:00:00+05:00"
+    assert estimate["start_adjusted"] is True
+
+
+def test_schedule_estimate_moves_stale_start_off_weekend_to_next_weekday():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.campaign_runs_db import _campaign_window_estimate
+
+    campaign = {
+        "start_at": "2026-11-27T09:00:00+05:00",
+        "end_at": "2026-12-31T17:00:00+05:00",
+        "timezone": "Asia/Karachi",
+        "daily_send_start": "09:00",
+        "daily_send_end": "17:00",
+        "sending_days": [1, 2, 3, 4, 5],
+        "daily_email_limit": 100,
+        "campaign_steps": [{"step_number": 1, "delay_days": 0, "delay_minutes": 0,
+                             "trigger_type": "scheduled"}],
+    }
+    estimate = _campaign_window_estimate(
+        campaign, 1, [{"daily_limit": 100, "sending_gap": 0}],
+        now=datetime(2026, 11, 28, 11, 0, tzinfo=ZoneInfo("Asia/Karachi")),
+    )
+
+    assert estimate is not None
+    assert estimate["recommended_start_at"] == "2026-11-30T09:00:00+05:00"

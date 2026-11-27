@@ -115,5 +115,5 @@ async def generate_validated_copy(messages: list[dict], settings, *, campaign: d
                 )},
             ]
     raise OutreachCopyValidationError(
-        "Generated copy did not pass PocketPerks content checks after one correction."
+        f"Generated copy did not pass PocketPerks content checks after one correction: {last_issue or 'unknown validation issue'}"
     )

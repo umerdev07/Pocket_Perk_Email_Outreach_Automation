@@ -13,7 +13,7 @@ async def _configure_connection(connection) -> None:
     # asyncpg otherwise returns json/jsonb as raw strings. Repositories and
     # queued job payloads intentionally expose decoded Python values.
     for type_name in ("json", "jsonb"):
-        await connection.set_type_codec(type_name, schema="pg_catalog", encoder=json.dumps,
+        await connection.set_type_codec(type_name, schema="pg_catalog", encoder=lambda value: json.dumps(value, default=str),
                                         decoder=json.loads, format="text")
 
 

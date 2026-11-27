@@ -189,7 +189,11 @@ async def get_campaign(campaign_id: str, settings: Settings | None = None) -> di
     status = result.get("status")
     if not isinstance(status, (int, str)) or isinstance(status, bool):
         raise BadResponseError("Instantly returned an invalid campaign status.")
-    return {"id": campaign_id, "status": status}
+    # Keep the schedule in the read model so callers can verify that provider
+    # writes actually persisted (the campaign API can otherwise silently
+    # normalize/drop nested schedule fields).
+    return {"id": campaign_id, "status": status,
+            "campaign_schedule": result.get("campaign_schedule")}
 
 
 async def list_received_emails(*, settings: Settings | None = None, limit: int = 100,

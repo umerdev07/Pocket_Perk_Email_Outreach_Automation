@@ -14,6 +14,7 @@ router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
 
 class CampaignCreate(BaseModel):
     name: str = Field(min_length=1)
+    template_category: str | None = Field(default=None, pattern=r"^(cafe|pub|salon|custom:[a-z0-9-]{1,64})$")
     total_emails: int = Field(ge=1, le=10)
     daily_email_limit: int = Field(default=100, ge=1, le=10000)
     instructions: str = Field(min_length=1)
@@ -46,7 +47,8 @@ class CampaignCreate(BaseModel):
         if self.step_triggers is None:
             self.step_triggers = ["scheduled"] * self.total_emails
         if self.step_delays_minutes is None:
-            self.step_delays_minutes = [0, *([4320] * (self.total_emails - 1))]
+            self.step_delays_minutes = [0] + ([4320, *([1440] * max(0, self.total_emails - 2))]
+                                              if self.total_emails > 1 else [])
         if len(self.step_delays_minutes) != self.total_emails:
             raise ValueError("step_delays_minutes must contain one delay per email step")
         if self.step_delays_minutes[0] != 0 or any(type(delay) is not int or delay < (0 if i == 0 else 15) or delay > 43200
@@ -56,9 +58,6 @@ class CampaignCreate(BaseModel):
                 or (len(self.step_triggers) > 1 and self.step_triggers[1] != "scheduled")
                 or any(trigger not in {"scheduled", "after_conversation", "close_loop"} for trigger in self.step_triggers)):
             raise ValueError("Emails 1 and 2 must be scheduled; later steps can be timed, close-loop, or after_conversation.")
-        if any(trigger == "scheduled" and index > 0 and self.step_delays_minutes[index] != 4320
-               for index, trigger in enumerate(self.step_triggers)):
-            raise ValueError("Automatic follow-ups must be scheduled exactly 3 days after the previous email.")
         if not self.sending_days or len(set(self.sending_days)) != len(self.sending_days) or any(day < 0 or day > 6 for day in self.sending_days):
             raise ValueError("Select at least one unique sending day (0 Sunday through 6 Saturday)")
         try:
@@ -127,8 +126,11 @@ async def list_campaigns_endpoint(request: Request):
 @router.patch("/{campaign_id}")
 async def update_campaign_endpoint(campaign_id: UUID, payload: CampaignUpdate, request: Request):
     campaign = payload.model_dump(mode="json", exclude={"contexts", "step_delays_minutes", "step_triggers"})
-    return await _campaign_call(request, "update_campaign", str(campaign_id), campaign,
-                                payload.contexts, payload.step_delays_minutes, payload.step_triggers)
+    if "template_category" not in payload.model_fields_set:
+        campaign.pop("template_category", None)
+    result = await _campaign_call(request, "update_campaign", str(campaign_id), campaign,
+                                  payload.contexts, payload.step_delays_minutes, payload.step_triggers)
+    return result
 
 
 @router.get("/{campaign_id}")

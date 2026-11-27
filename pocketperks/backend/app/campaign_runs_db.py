@@ -1,7 +1,7 @@
 """PostgreSQL persistence facade for campaign runs."""
 
 import math
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -9,23 +9,50 @@ from fastapi import HTTPException
 from app.config import Settings
 
 
-def _campaign_window_estimate(campaign: dict, total_leads: int, sender_accounts: list[dict]) -> dict | None:
-    """Conservative preflight from the configured daily window and mailbox limits."""
+def _campaign_window_estimate(campaign: dict, total_leads: int, sender_accounts: list[dict],
+                              now: datetime | None = None) -> dict | None:
+    """Move stale/out-of-window starts forward and estimate a feasible end date."""
     try:
-        start = datetime.fromisoformat(str(campaign["start_at"]).replace("Z", "+00:00"))
+        configured_start = datetime.fromisoformat(str(campaign["start_at"]).replace("Z", "+00:00"))
         end = datetime.fromisoformat(str(campaign["end_at"]).replace("Z", "+00:00"))
-        if start.tzinfo is None or end.tzinfo is None or end <= start:
+        if configured_start.tzinfo is None or end.tzinfo is None or end <= configured_start:
             return None
         zone = ZoneInfo(str(campaign.get("timezone") or "UTC"))
-        local_start, local_end = start.astimezone(zone), end.astimezone(zone)
-        daily_start = str(campaign.get("daily_send_start") or local_start.strftime("%H:%M"))[:5]
-        daily_end = str(campaign.get("daily_send_end") or local_end.strftime("%H:%M"))[:5]
+        local_start, local_end = configured_start.astimezone(zone), end.astimezone(zone)
+        current = (now or datetime.now(UTC))
+        if current.tzinfo is None:
+            return None
+        local_now = current.astimezone(zone)
+        if local_now.second or local_now.microsecond:
+            local_now += timedelta(minutes=1)
+        local_now = local_now.replace(second=0, microsecond=0)
+        daily_start = str(campaign.get("daily_send_start") or "09:00")[:5]
+        daily_end = str(campaign.get("daily_send_end") or "17:00")[:5]
         start_hour, start_min = (int(part) for part in daily_start.split(":"))
         end_hour, end_min = (int(part) for part in daily_end.split(":"))
+        daily_start_time = time(start_hour, start_min)
+        daily_end_time = time(end_hour, end_min)
         window_minutes = end_hour * 60 + end_min - (start_hour * 60 + start_min)
         if window_minutes <= 0:
             return None
         allowed_weekdays = {(int(day) - 1) % 7 for day in (campaign.get("sending_days") or [1, 2, 3, 4, 5])}
+        if not allowed_weekdays:
+            return None
+
+        candidate = max(local_start, local_now).replace(second=0, microsecond=0)
+        while True:
+            candidate_time = candidate.timetz().replace(tzinfo=None)
+            if candidate.weekday() not in allowed_weekdays:
+                candidate = datetime.combine(candidate.date() + timedelta(days=1), daily_start_time, zone)
+                continue
+            if candidate_time < daily_start_time:
+                candidate = datetime.combine(candidate.date(), daily_start_time, zone)
+                continue
+            if candidate_time >= daily_end_time:
+                candidate = datetime.combine(candidate.date() + timedelta(days=1), daily_start_time, zone)
+                continue
+            break
+        effective_start = candidate
         steps = sorted(campaign.get("campaign_steps") or [], key=lambda row: row.get("step_number", 0))
         steps = [step for step in steps if step.get("trigger_type", "scheduled") != "after_conversation"]
         if not steps:
@@ -44,24 +71,31 @@ def _campaign_window_estimate(campaign: dict, total_leads: int, sender_accounts:
             capacity += max(1, min(limit, math.floor(window_minutes / gap) if gap > 0 else limit))
     if capacity <= 0:
         return None
+    campaign_daily_limit = int(campaign.get("daily_email_limit") or 0)
+    if campaign_daily_limit > 0:
+        capacity = min(capacity, campaign_daily_limit)
     windows = max(1, math.ceil(total_leads * len(steps) / capacity))
-    required_windows, required_days = windows + 1, windows + 1 + followup_days
-    candidate = local_end
+    # Follow-up delays overlap with the daily sending windows; add the sequence
+    # span and the volume capacity as parallel constraints, not serial durations.
+    required_windows, required_days = windows + 1, max(1, followup_days + 1)
+    candidate = datetime.combine(effective_start.date(), daily_end_time, zone)
     while True:
-        days = (candidate.date() - local_start.date()).days + 1
-        allowed = sum((local_start.date() + timedelta(days=n)).weekday() in allowed_weekdays for n in range(max(0, days)))
-        if days >= required_days and allowed >= required_windows:
+        days = (candidate.date() - effective_start.date()).days + 1
+        allowed = sum((effective_start.date() + timedelta(days=n)).weekday() in allowed_weekdays for n in range(max(0, days)))
+        if days >= required_days and allowed >= required_windows and candidate.weekday() in allowed_weekdays:
             break
         candidate += timedelta(days=1)
-        if (candidate.date() - local_start.date()).days > 730:
+        if (candidate.date() - effective_start.date()).days > 730:
             return {"required_days": required_days, "available_days": 730, "sending_windows": windows,
-                    "recommended_end_at": None, "too_short": True, "too_long": True}
-    available_days = (local_end.date() - local_start.date()).days + 1
-    available_windows = sum((local_start.date() + timedelta(days=n)).weekday() in allowed_weekdays
+                    "recommended_start_at": effective_start.isoformat(), "recommended_end_at": None,
+                    "too_short": True, "too_long": True}
+    available_days = max(0, (local_end.date() - effective_start.date()).days + 1)
+    available_windows = sum((effective_start.date() + timedelta(days=n)).weekday() in allowed_weekdays
                             for n in range(max(0, available_days)))
     return {"required_days": required_days, "available_days": available_days, "sending_windows": windows,
-            "recommended_end_at": candidate.isoformat() if candidate > local_end else None,
-            "too_short": candidate > local_end}
+            "recommended_start_at": effective_start.isoformat(),
+            "recommended_end_at": candidate.isoformat(),
+            "start_adjusted": effective_start != local_start, "too_short": candidate > local_end}
 
 
 def _require_pool(pool):
