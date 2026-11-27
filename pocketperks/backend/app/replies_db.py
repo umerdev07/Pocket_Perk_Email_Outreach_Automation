@@ -1,5 +1,4 @@
 """PostgreSQL-backed reply operations and Instantly thread actions."""
-from datetime import UTC, datetime
 import re
 
 from fastapi import HTTPException

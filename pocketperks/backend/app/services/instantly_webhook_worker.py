@@ -7,7 +7,6 @@ from app.bounce_db import save_bounce_event
 from app.instantly_replies_service import sync_recent_replies
 from app.instantly_sent_sync_service import sync_sent_email_statuses
 from app.services.instantly_campaign_lifecycle import reconcile_completed_campaigns
-from app.replies_db import save_received_replies
 from app.suppression_db import normalize_email, save_suppressions
 from app.webhook_db import claim_instantly_webhooks, finish_instantly_webhook
 

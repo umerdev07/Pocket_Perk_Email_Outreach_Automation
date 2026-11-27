@@ -18,8 +18,7 @@ from app.personalization_db import (
     update_run_progress,
 )
 from app.services.risk_service import assess_personalized_emails
-from app.services.outreach_guidance import (APPROVED_PRODUCT_FACTS, category_for_copy, sector_guidance_for,
-                                            verified_sector_for_lead)
+from app.services.outreach_guidance import (APPROVED_PRODUCT_FACTS, category_for_copy, sector_guidance_for)
 from app.services.outreach_copy_guard import generate_validated_copy
 from app.services.outreach_copy_guard import OutreachCopyValidationError, validate_outreach_copy
 from app.services.email_footer import append_outreach_footer
@@ -42,7 +41,6 @@ def _shared_semaphore(limit: int) -> asyncio.Semaphore:
 
 def _personalization_messages(campaign: dict, step: dict, lead: dict) -> list[dict]:
     sector_guidance = sector_guidance_for(lead.get("business_category"), lead.get("business_name"))
-    verified_sector = verified_sector_for_lead(lead.get("business_category"), lead.get("business_name"))
     system = (
         "The email-step context is a mandatory content instruction, not optional background. Follow its requested "
         "topic and action in the subject/body; do not replace it with a generic product pitch. If the context cannot "

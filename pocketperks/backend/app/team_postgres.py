@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncpg
 import hashlib
 import secrets
-from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 from fastapi import HTTPException

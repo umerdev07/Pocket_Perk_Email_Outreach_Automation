@@ -90,8 +90,6 @@ def _campaign_window_estimate(campaign: dict, total_leads: int, sender_accounts:
                     "recommended_start_at": effective_start.isoformat(), "recommended_end_at": None,
                     "too_short": True, "too_long": True}
     available_days = max(0, (local_end.date() - effective_start.date()).days + 1)
-    available_windows = sum((effective_start.date() + timedelta(days=n)).weekday() in allowed_weekdays
-                            for n in range(max(0, available_days)))
     return {"required_days": required_days, "available_days": available_days, "sending_windows": windows,
             "recommended_start_at": effective_start.isoformat(),
             "recommended_end_at": candidate.isoformat(),

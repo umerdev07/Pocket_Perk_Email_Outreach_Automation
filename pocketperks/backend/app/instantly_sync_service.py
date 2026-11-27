@@ -469,7 +469,6 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
             for batch_start in range(0, len(candidates), provider_batch_size):
                 batch_candidates = candidates[batch_start:batch_start + provider_batch_size]
                 batch_rows = mapping_rows[batch_start:batch_start + provider_batch_size]
-                batch_emails = [item["email"] for item in batch_candidates]
                 previously_unknown = [item["email"] for item, row in zip(batch_candidates, batch_rows)
                                       if states.get(str(row["lead_id"]), {}).get("status") == "unknown"]
                 found: dict[str, str] = {}

@@ -1,5 +1,4 @@
 """PostgreSQL repository for local Instantly campaign/lead mappings."""
-from datetime import datetime, UTC
 from fastapi import HTTPException
 
 
