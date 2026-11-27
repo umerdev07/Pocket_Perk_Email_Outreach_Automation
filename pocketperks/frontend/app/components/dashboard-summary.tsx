@@ -121,8 +121,8 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
   const [runControlBusy, setRunControlBusy] = useState(false);
   const [runControlError, setRunControlError] = useState("");
 
-  const loadSummary = useCallback(async () => {
-    setLoading(true);
+  const loadSummary = useCallback(async (showBusy = true) => {
+    if (showBusy) setLoading(true);
     setError("");
     try {
       const response = await apiFetch(`${apiBase}/api/dashboard/summary?days=${activityDays}`);
@@ -132,14 +132,21 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load dashboard totals.");
     } finally {
-      setLoading(false);
+      if (showBusy) setLoading(false);
     }
   }, [apiBase, activityDays]);
 
   useEffect(() => {
     void loadSummary();
-    const timer = window.setInterval(() => void loadSummary(), 60_000);
-    return () => window.clearInterval(timer);
+    const refresh = () => { if (document.visibilityState !== "hidden") void loadSummary(false); };
+    const timer = window.setInterval(refresh, 15_000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pocketperks:workspace-data-refresh", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pocketperks:workspace-data-refresh", refresh);
+    };
   }, [loadSummary, refreshKey]);
 
   useEffect(() => {
