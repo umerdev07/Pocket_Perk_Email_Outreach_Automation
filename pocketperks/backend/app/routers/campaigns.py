@@ -23,7 +23,7 @@ class CampaignCreate(BaseModel):
     timezone: str = "Europe/London"
     daily_send_start: time | None = None
     daily_send_end: time | None = None
-    sending_days: list[int] = Field(default_factory=lambda: [1, 2, 3, 4, 5])
+    sending_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])
     # Backward-compatible date-only input for existing API clients.
     start_date: date | None = None
     end_date: date | None = None

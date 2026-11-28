@@ -35,7 +35,7 @@ def _campaign_window_estimate(campaign: dict, total_leads: int, sender_accounts:
         window_minutes = end_hour * 60 + end_min - (start_hour * 60 + start_min)
         if window_minutes <= 0:
             return None
-        allowed_weekdays = {(int(day) - 1) % 7 for day in (campaign.get("sending_days") or [1, 2, 3, 4, 5])}
+        allowed_weekdays = {(int(day) - 1) % 7 for day in (campaign.get("sending_days") or [0, 1, 2, 3, 4, 5, 6])}
         if not allowed_weekdays:
             return None
 

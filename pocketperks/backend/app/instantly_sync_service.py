@@ -117,7 +117,7 @@ def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]]
         daily_start, daily_end = "00:00", "23:30"
     configured_days = campaign.get("sending_days")
     if not isinstance(configured_days, list) or not configured_days:
-        configured_days = [1, 2, 3, 4, 5]
+        configured_days = [0, 1, 2, 3, 4, 5, 6]
     if any(type(day) is not int or day < 0 or day > 6 for day in configured_days):
         raise ValueError("Sending days must use Sunday=0 through Saturday=6.")
     if not isinstance(steps, list) or not steps:
@@ -191,7 +191,7 @@ def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]]
             "start_date": start.isoformat(),
             "end_date": end.isoformat(),
             "schedules": [{
-                "name": "PocketPerks UK weekdays",
+                "name": "PocketPerks daily schedule",
                 "timing": {"from": daily_start, "to": daily_end},
                 "days": {str(day): day in configured_days for day in range(7)},
                 # The API's accepted timezone is configurable: Asia/Karachi

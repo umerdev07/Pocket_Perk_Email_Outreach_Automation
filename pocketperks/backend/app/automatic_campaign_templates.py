@@ -44,6 +44,10 @@ async def ensure_template_campaign(connection, template_category: str, category_
         await connection.execute(
             "update public.campaigns set daily_send_end='23:30' "
             "where id=$1::uuid and daily_send_end='23:59'", existing)
+        await connection.execute(
+            "update public.campaigns set sending_days=array( "
+            "select distinct day from unnest(sending_days || array[0,6]::smallint[]) as days(day) "
+            "order by day) where id=$1::uuid and not (sending_days @> array[0,6]::smallint[])", existing)
         return str(existing), False
 
     now = datetime.now(UTC)
@@ -52,7 +56,7 @@ async def ensure_template_campaign(connection, template_category: str, category_
              (name,total_emails,instructions,status,start_date,end_date,start_at,end_at,timezone,
               daily_send_start,daily_send_end,sending_days,template_category)
            values($1,7,$2,'approved',$3::timestamptz::date,$4::timestamptz::date,$3,$4,
-           'Europe/London','09:00','23:30',array[1,2,3,4,5]::smallint[],$5)
+           'Europe/London','09:00','23:30',array[0,1,2,3,4,5,6]::smallint[],$5)
            returning id""",
         f"{category_label.strip().title()} · PocketPerks automatic template",
         _instructions(category_label.strip() or "local business"), now, now + timedelta(days=3650), template_category,
