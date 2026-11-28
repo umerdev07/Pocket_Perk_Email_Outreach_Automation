@@ -243,7 +243,8 @@ async def load_active_runs_with_pending_leads(pool,*,limit=100,auto_launch=False
             m.instantly_campaign_id is not null or
             (m.status='failed' and m.error_detail like '%body/campaign_schedule/schedules/0/timezone must be equal to one of the allowed values%')) and
             (m.status in ('syncing_leads','active','awaiting_review','leads_synced') or
-             m.error_detail in ('No eligible leads synced to Instantly.','Campaign start timestamp is required for automatic launch.') or
+             m.error_detail like 'No eligible leads synced to Instantly.%' or
+             m.error_detail in ('Campaign start timestamp is required for automatic launch.') or
              (m.status='failed' and m.instantly_campaign_id is null and
               m.error_detail like '%body/campaign_schedule/schedules/0/timezone must be equal to one of the allowed values%') or
              (m.status='failed' and m.instantly_campaign_id is not null and
@@ -256,7 +257,15 @@ async def load_active_runs_with_pending_leads(pool,*,limit=100,auto_launch=False
             mapping=await conn.fetchrow("select status,error_detail from public.instantly_campaign_mappings where run_id=$1",row["run_id"])
             state=mapping["status"]
             if state=="leads_synced" and not auto_launch:continue
-            pending=await conn.fetchval("select exists(select 1 from public.instantly_lead_mappings lm join public.instantly_campaign_mappings m on m.id=lm.campaign_mapping_id where m.run_id=$1 and lm.status=any(array['pending','unknown']))",row["run_id"])
+            pending=await conn.fetchval("""select exists(
+                select 1 from public.instantly_lead_mappings lm
+                join public.instantly_campaign_mappings m on m.id=lm.campaign_mapping_id
+                where m.run_id=$1 and (
+                  lm.status=any(array['pending','unknown']) or
+                  (lm.status='skipped' and (lm.error_detail like
+                    'Instantly skipped this lead; its response did not identify the individual reason%' or
+                    lm.error_detail like 'Instantly skipped this lead; the API did not return a lead-specific reason%'))
+                ))""",row["run_id"])
             recoverable_launch_error=(state=="failed" and mapping["error_detail"]=="Campaign start timestamp is required for automatic launch.")
             retryable_campaign_rejection=(state=="failed" and
                 "body/campaign_schedule/schedules/0/timezone must be equal to one of the allowed values"

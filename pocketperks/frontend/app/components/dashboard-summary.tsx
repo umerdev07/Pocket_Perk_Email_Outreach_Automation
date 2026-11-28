@@ -23,6 +23,11 @@ type RunDetail = {
   cancelled_after_bounce: number;
   stopped_after_reply_emails: number;
   not_added_emails: number;
+  instantly_added_leads?: number;
+  already_in_instantly_leads?: number;
+  other_skipped_leads?: number;
+  instant_sync_lead_total?: number;
+  instantly_leads?: Array<{ business_name: string; email: string; status: string; reason?: string | null }>;
   sync_status: string;
   sync_error?: string | null;
   created_at: string;
@@ -185,15 +190,15 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
     { label: "Total leads", value: summary.total_leads, hint: "Imported and available", tone: "violet" },
     { label: "Campaigns", value: summary.total_campaigns, hint: `${summary.approved_campaigns} approved`, tone: "blue" },
     { label: "Needs approval", value: summary.pending_approvals, hint: "Human review required", tone: "amber" },
-    { label: "Waiting to send", value: summary.queued_not_sent, hint: "No delivery confirmation yet", tone: "amber" },
-    { label: "Not added to campaigns", value: summary.not_added_emails, hint: "Prepared but not accepted into a sending campaign", tone: "amber" },
+    { label: "Waiting to send · email tasks", value: summary.queued_not_sent, hint: "Tasks for leads synced to Instantly; not yet reported as sent", tone: "amber" },
+    { label: "Email tasks not added", value: summary.not_added_emails, hint: "Prepared tasks for leads not synced to an Instantly campaign", tone: "amber" },
     { label: "Bounce events", value: summary.bounce_activity?.total || 0, hint: summary.bounce_activity?.available === false ? "Details unavailable" : `${summary.bounce_activity?.hard || 0} hard · ${summary.bounce_activity?.soft || 0} temporary · ${summary.bounce_activity?.unknown || 0} need review`, tone: "amber" },
     { label: "Emails being prepared", value: summary.active_runs, hint: "Currently processing", tone: "blue" },
     { label: "Active sending campaigns", value: summary.instantly_active_campaigns, hint: `${summary.instantly_completed_campaigns} completed · ${Math.max(0, summary.instantly_campaigns - summary.instantly_active_campaigns - summary.instantly_completed_campaigns)} other provider records may be drafts, scheduled, paused or need attention${summary.instantly_auto_launch_enabled ? " · automatic start on" : " · automatic start is off"}`, tone: "violet" },
     { label: "Shared daily sending limit", value: summary.capacity_sync_available === false ? "Unavailable" : `${summary.daily_email_capacity}/day`, hint: summary.capacity_sync_available === false ? "Could not refresh Instantly inbox limits. Try Refresh again." : `From ${summary.eligible_inbox_count ?? "connected"} active inboxes · ${summary.reserved_daily_emails} reserved · ${summary.remaining_daily_emails} available.`, tone: "blue" },
     { label: "Upcoming campaign plans", value: summary.upcoming_capacity_runs.length, hint: summary.upcoming_capacity_runs.length ? `Estimated ${summary.upcoming_estimated_daily_emails}/day · campaign caps total ${summary.upcoming_campaign_daily_caps}/day` : "No future campaigns in the capacity queue", tone: "violet" },
     { label: "Waiting for sending capacity", value: summary.queued_capacity_runs, hint: "Campaigns will sync automatically as capacity opens", tone: "amber" },
-    { label: "Leads added to campaigns", value: summary.instantly_leads_synced, hint: "Ready for scheduled sending", tone: "green" },
+    { label: "Lead entries synced to Instantly", value: summary.instantly_leads_synced, hint: "Available for scheduled campaign sending", tone: "green" },
     { label: "Lead replies", value: summary.total_replies, hint: `${summary.unread_replies} unread in PocketPerks`, tone: "amber" },
   ] : [];
   const activity = summary?.activity;
@@ -203,8 +208,8 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
     { key: "leads", label: "Leads imported", color: "#16843c" },
     { key: "replies", label: "Replies received", color: "#d92f3c" },
     { key: "sent", label: "Emails sent", color: "#4f88dc" },
-    { key: "queued", label: "Waiting to send", color: "#d5a23d" },
-    { key: "not_added", label: "Not added to campaign", color: "#8d6db5" },
+    { key: "queued", label: "Email tasks waiting to send", color: "#d5a23d" },
+    { key: "not_added", label: "Email tasks not added", color: "#8d6db5" },
     { key: "bounced", label: "Bounced emails", color: "#9e3541" },
   ] as const;
   const emailStatusColors: Record<string, string> = {
@@ -215,8 +220,12 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
   const emailStatuses = activity?.email_status?.filter(item => item.count > 0) || [];
   const emailStatusTotal = emailStatuses.reduce((total, item) => total + item.count, 0);
   const ringSegments = emailStatuses.map(item => ({ ...item, color: emailStatusColors[item.status] || "#7b8c83" }));
+  const skippedInstantlyLeads = (selectedRunDetail?.instantly_leads || []).filter(lead =>
+    lead.status === "already_instantly" || lead.status === "skipped");
+  const skippedInstantlyTotal = (selectedRunDetail?.already_in_instantly_leads || 0)
+    + (selectedRunDetail?.other_skipped_leads || 0);
   const formatStatus = (value: string) => ({
-    queued: "Waiting to send",
+    queued: "Waiting email tasks",
     pending_review: "Needs review",
     generated: "Draft ready",
     sent_test: "Test sent",
@@ -224,7 +233,7 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
     bounced: "Bounced",
     cancelled: "Stopped · bounced",
     stopped_reply: "Stopped · reply received",
-    not_added: "Not added to campaign",
+    not_added: "Email tasks not added",
   }[value] || value.replace(/_/g, " ").replace(/^./, letter => letter.toUpperCase()));
   const runStatusLabel = (run: { status: string; sync_status: string }) => {
     if (run.sync_status === "failed") return "Sync needs attention";
@@ -324,8 +333,8 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
           {selectedRunDetail.sync_status === "failed" && selectedRunDetail.sync_error && <p className="latest-run-warning" role="status">{selectedRunDetail.sync_error}</p>}
           <div className="latest-run-metrics">
             <div><small>Leads processed</small><b>{selectedRunDetail.processed} / {selectedRunDetail.total_leads}</b></div>
-            <div><small>Waiting to send</small><b>{selectedRunDetail.queued_emails}</b></div>
-            {selectedRunDetail.not_added_emails > 0 && <div className="latest-run-warning"><small>Not added to campaign</small><b>{selectedRunDetail.not_added_emails}</b></div>}
+            <div><small>Waiting email tasks</small><b>{selectedRunDetail.queued_emails}</b></div>
+            {selectedRunDetail.not_added_emails > 0 && <div className="latest-run-warning"><small>Email tasks not added</small><b>{selectedRunDetail.not_added_emails}</b></div>}
             <div><small>Confirmed sent</small><b>{selectedRunDetail.sent_emails}</b></div>
             <div><small>Needs review</small><b>{selectedRunDetail.pending_review_emails}</b></div>
             {selectedRunDetail.bounced_emails > 0 && <div className="latest-run-warning"><small>Bounced</small><b>{selectedRunDetail.bounced_emails}</b></div>}
@@ -334,6 +343,21 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
             {selectedRunDetail.failed_emails + selectedRunDetail.failed_leads > 0 &&
               <div className="latest-run-warning"><small>Failed</small><b>{selectedRunDetail.failed_emails + selectedRunDetail.failed_leads}</b></div>}
           </div>
+          <section className="instant-sync-outcomes" aria-label="Skipped Instantly leads">
+            <div className="instant-sync-outcomes-heading"><div><h3>Skipped lead results</h3>
+              <p>{selectedRunDetail.already_in_instantly_leads ?? 0} already in Instantly · {selectedRunDetail.other_skipped_leads ?? 0} other skipped</p>
+            </div></div>
+            {skippedInstantlyLeads.length ? <div className="instant-sync-lead-list">{skippedInstantlyLeads.map((lead, index) => {
+                const label = lead.status === "already_instantly" ? "Already in Instantly · skipped" : "Skipped";
+                return <div className="instant-sync-lead-row" key={`${lead.email}-${index}`}>
+                  <div><b>{lead.business_name || "Unnamed lead"}</b><small>{lead.email}</small></div>
+                  <div><span className={`instant-sync-lead-status ${lead.status}`}>{label}</span>
+                    {lead.reason && <small>{lead.reason}</small>}</div>
+                </div>;
+              })}</div> : <p className="instant-sync-no-skips">No skipped leads for this campaign run.</p>}
+            {skippedInstantlyTotal > skippedInstantlyLeads.length &&
+              <small className="latest-run-note">Showing {skippedInstantlyLeads.length} of {skippedInstantlyTotal} skipped leads.</small>}
+          </section>
           <small className="latest-run-note">Counts above belong to the selected run. Workspace totals are shown in the cards above.</small>
         </>}
       </article> : null}
@@ -374,7 +398,7 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
           </>}
         </article>
         <article className="dashboard-chart-card status-chart-card">
-          <div className="dashboard-chart-heading"><div><h3>Email task status</h3><p>Prepared messages, campaign queue and confirmed delivery</p></div></div>
+          <div className="dashboard-chart-heading"><div><h3>Email task status</h3><p>Each sequence step counts as one email task. Waiting tasks belong to leads synced to Instantly.</p></div></div>
           {activity?.available === false ? <p className="chart-empty">Email status details are temporarily unavailable.</p> : emailStatusTotal === 0 ? <p className="chart-empty">Personalized email activity will appear here.</p> : <div className="email-status-chart">
             <div className="email-donut-wrap"><ResponsiveContainer width="100%" height="100%">
               <PieChart><Pie data={ringSegments} dataKey="count" nameKey="status" innerRadius={43} outerRadius={59} paddingAngle={2} stroke="none"

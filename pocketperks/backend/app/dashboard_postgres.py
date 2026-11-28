@@ -25,13 +25,64 @@ async def get_dashboard_run_detail(pool, run_id: str) -> dict:
             left join public.personalized_emails pe on pe.run_id=r.id
             left join public.instantly_lead_mappings lm on lm.campaign_mapping_id=m.id and lm.lead_id=pe.lead_id
             where r.id=$1::uuid group by r.id,c.name,m.status,m.error_detail,m.provider_deleted_at""",run_id)
+        sync_summary=await conn.fetchrow("""select count(*) total,
+                count(*) filter(where status='synced') added,
+                count(*) filter(where status='skipped' and (error_detail like
+                    'Already present in the Instantly workspace or campaign%' or
+                    error_detail like 'Instantly skipped this lead because it already exists in the workspace%')) already_instantly,
+                count(*) filter(where status='skipped' and coalesce(error_detail,'') not like
+                    'Already present in the Instantly workspace or campaign%' and coalesce(error_detail,'') not like
+                    'Instantly skipped this lead because it already exists in the workspace%') other_skipped
+            from public.instantly_lead_mappings where campaign_mapping_id=(
+                select id from public.instantly_campaign_mappings where run_id=$1::uuid)""",run_id)
+        sync_rows=await conn.fetch("""select l.business_name,l.email,lm.status,lm.error_detail
+            from public.instantly_lead_mappings lm
+            join public.instantly_campaign_mappings m on m.id=lm.campaign_mapping_id
+            join public.leads l on l.id=lm.lead_id
+            where m.run_id=$1::uuid
+            order by case when lm.status='skipped' and (lm.error_detail like
+                    'Already present in the Instantly workspace or campaign%' or
+                    lm.error_detail like 'Instantly skipped this lead because it already exists in the workspace%') then 0
+                when lm.status='skipped' then 1 when lm.status='failed' then 2
+                when lm.status='unknown' then 3 when lm.status='pending' then 4 else 5 end,
+                l.business_name,l.email limit 25""",run_id)
     if not row: raise HTTPException(status_code=404,detail="Campaign activity was not found.")
     d=dict(row)
+    sync_leads=[]
+    for item in sync_rows:
+        lead=dict(item)
+        status=lead["status"]
+        detail=lead["error_detail"]
+        if status=="synced":
+            outcome="added"
+            reason="Added to this Instantly campaign."
+        elif status=="skipped" and (str(detail or "").startswith("Already present in the Instantly workspace or campaign")
+                or str(detail or "").startswith("Instantly skipped this lead because it already exists in the workspace")):
+            outcome="already_instantly"
+            reason="Already exists in the Instantly workspace or another campaign; skipped to prevent duplicate outreach."
+        else:
+            outcome=status
+            reason=detail
+            if status=="skipped" and ("response did not identify the individual reason" in str(detail or "").lower()
+                                      or "api did not return a lead-specific reason" in str(detail or "").lower()):
+                batch_totals=str(detail).partition("Batch totals:")[2].strip()
+                reason=("Instantly skipped this email, but the saved response has no lead-specific reason. "
+                        "The batch counters are not per-email causes; an existing workspace/campaign contact is "
+                        "possible, but these counters do not confirm it.")
+                if batch_totals:
+                    reason+=f" Saved batch totals: {batch_totals}"
+        sync_leads.append({"business_name":lead["business_name"],"email":lead["email"],
+                           "status":outcome,"reason":reason})
     return {"run_id":str(d["id"]),"campaign_id":str(d["campaign_id"]),"batch_id":str(d["batch_id"]),
         "campaign_name":d["name"],"status":d["status"],"total_leads":d["total_leads"],"processed":d["processed"],
         "skipped":d["skipped"],"failed_leads":d["failed"],"created_at":d["created_at"],"finished_at":d["finished_at"],
         **{k:int(d[k] or 0) for k in ("queued_emails","not_added_emails","sent_emails","failed_emails","pending_review_emails","bounced_emails","cancelled_after_bounce","stopped_after_reply_emails")},
-        "sync_status":d["sync_status"],"sync_error":d["sync_error"]}
+        "sync_status":d["sync_status"],"sync_error":d["sync_error"],
+        "instantly_added_leads":int(sync_summary["added"] or 0),
+        "already_in_instantly_leads":int(sync_summary["already_instantly"] or 0),
+        "other_skipped_leads":int(sync_summary["other_skipped"] or 0),
+        "instant_sync_lead_total":int(sync_summary["total"] or 0),
+        "instantly_leads":sync_leads}
 
 
 async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dict:
@@ -58,7 +109,7 @@ async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dic
             l as(select created_at::date d,count(*) n from public.leads where created_at>=now()-make_interval(days=>$1) group by 1),
             r as(select received_at::date d,count(*) n from public.replies where received_at>=now()-make_interval(days=>$1) group by 1),
             e as(select coalesce(sent_at,created_at)::date d,count(*) filter(where status in('sent','sent_test')) sent,
-                count(*) filter(where status='queued' and exists(select 1 from public.instantly_campaign_mappings cm join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id and lm.lead_id=pe.lead_id and lm.status='synced' where cm.run_id=pe.run_id)) queued,
+                count(*) filter(where status='queued' and exists(select 1 from public.instantly_campaign_mappings cm join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id and lm.lead_id=pe.lead_id and lm.status='synced' where cm.run_id=pe.run_id and cm.provider_deleted_at is null)) queued,
                 count(*) filter(where status='queued'
                   and not exists(select 1 from public.instantly_campaign_mappings cm where cm.run_id=pe.run_id and cm.provider_deleted_at is not null)
                   and not exists(select 1 from public.instantly_campaign_mappings cm join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id and lm.lead_id=pe.lead_id and lm.status='synced' where cm.run_id=pe.run_id and cm.provider_deleted_at is null)) not_added
@@ -68,9 +119,15 @@ async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dic
               coalesce(e.queued,0) queued,coalesce(e.not_added,0) not_added,coalesce(b.n,0) bounced
               from days left join l using(d) left join r using(d) left join e using(d) left join b using(d) order by d""",activity_days)
         statuses=await conn.fetch("select status,count(*)::int n from public.campaigns group by status")
-        email_status=await conn.fetch("""select case when pe.status='cancelled'
-                and lower(coalesce(pe.send_error,'')) like 'stopped after recipient reply%'
-                then 'stopped_reply' else pe.status end status,count(*)::int n from public.personalized_emails pe
+        email_status=await conn.fetch("""select case
+                when pe.status='cancelled' and lower(coalesce(pe.send_error,'')) like 'stopped after recipient reply%'
+                    then 'stopped_reply'
+                when pe.status='queued' and not exists(select 1 from public.instantly_campaign_mappings cm
+                    join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id
+                        and lm.lead_id=pe.lead_id and lm.status='synced'
+                    where cm.run_id=pe.run_id and cm.provider_deleted_at is null)
+                    then 'not_added'
+                else pe.status end status,count(*)::int n from public.personalized_emails pe
             where pe.status<>'queued' or not exists(select 1 from public.instantly_campaign_mappings cm
                 where cm.run_id=pe.run_id and cm.provider_deleted_at is not null)
             group by 1""")

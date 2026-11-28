@@ -584,18 +584,29 @@ async def add_campaign_leads(campaign_id: str, leads: list[dict[str, Any]],
 
     batches = 0
     created_leads: list[dict[str, Any]] = []
-    skipped = invalid = blocked = duplicates = 0
+    skipped = reported_skipped = invalid = blocked = duplicates = already_in_campaign = uploaded_total = 0
+    has_uploaded_count = False
     for offset in range(0, len(leads), MAX_LEADS_PER_REQUEST):
         lead_batch = leads[offset:offset + MAX_LEADS_PER_REQUEST]
         payload = {
             "campaign_id": campaign_id,
+            # PocketPerks removes leads from its own database without deleting
+            # historical/active contacts from Instantly. Ask Instantly to
+            # suppress those workspace-wide duplicates at the provider edge.
+            "skip_if_in_workspace": True,
             "skip_if_in_campaign": True,
             "leads": lead_batch,
         }
         result = await _post_write(ADD_LEADS_URL, payload, settings=config, action="lead sync")
-        provider_leads = result.get("created_leads")
+        # Current Instantly API v2 documents aggregate counters (not a
+        # created_leads ID array). Keep supporting the older ID-array shape,
+        # but let the caller reconcile aggregate-only responses by reading the
+        # campaign back before deciding a lead was skipped.
+        provider_leads = result.get("created_leads", [])
+        if provider_leads is None and "leads_uploaded" in result:
+            provider_leads = []
         if not isinstance(provider_leads, list):
-            raise BadResponseError("Instantly returned no lead mapping after lead sync.")
+            raise BadResponseError("Instantly returned an invalid lead mapping after lead sync.")
         seen_indexes: set[int] = set()
         for provider_lead in provider_leads:
             if not isinstance(provider_lead, dict):
@@ -612,14 +623,27 @@ async def add_campaign_leads(campaign_id: str, leads: list[dict[str, Any]],
                 "id": provider_id,
                 "email": lead_batch[local_index]["email"].strip().lower(),
             })
-        skipped += _count_from_response(result, "skipped_count")
-        invalid += _count_from_response(result, "invalid_email_count")
-        blocked += _count_from_response(result, "in_blocklist")
-        duplicates += (_count_from_response(result, "duplicated_leads")
-                       + _count_from_response(result, "duplicate_email_count"))
+        uploaded = _count_from_response(result, "leads_uploaded")
+        has_uploaded_count = has_uploaded_count or "leads_uploaded" in result
+        uploaded_total += uploaded
+        skipped_reported = _count_from_response(result, "skipped_count")
+        reported_skipped += skipped_reported
+        invalid_reported = _count_from_response(result, "invalid_email_count")
+        blocked_reported = _count_from_response(result, "in_blocklist")
+        skipped += max(skipped_reported, len(lead_batch) - uploaded) if "leads_uploaded" in result else skipped_reported
+        invalid += invalid_reported
+        blocked += blocked_reported
+        # Instantly API versions have returned either name for duplicate
+        # outcomes. Treat them as aliases rather than adding and double-counting.
+        duplicates += max(_count_from_response(result, "duplicated_leads"),
+                          _count_from_response(result, "duplicate_email_count"))
+        already_in_campaign += _count_from_response(result, "already_in_campaign")
         batches += 1
-    return {"attempted": len(leads), "created": len(created_leads), "skipped": skipped,
+    return {"attempted": len(leads), "created": uploaded_total if has_uploaded_count else len(created_leads),
+            "skipped": skipped,
+            "skipped_count": reported_skipped,
             "invalid": invalid, "blocked": blocked, "duplicates": duplicates,
+            "already_in_campaign": already_in_campaign,
             "batches": batches, "created_leads": created_leads}
 
 

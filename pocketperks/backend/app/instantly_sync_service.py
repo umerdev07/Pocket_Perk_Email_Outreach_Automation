@@ -311,13 +311,15 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
     retryable_sync_failure = (
         mapping.get("status") == "failed"
         and bool(provider_campaign_id)
-        and mapping.get("error_detail") in {
-            "Some provider lead outcomes need reconciliation; those leads will not be resent.",
-            "Some provider lead outcomes need reconciliation; they will be checked before retry.",
-            "No eligible leads synced to Instantly.",
-            "Campaign start timestamp is required for automatic launch.",
-            "Instantly schedule was not confirmed; retrying the same campaign before lead sync.",
-        }
+        and (
+            mapping.get("error_detail") in {
+                "Some provider lead outcomes need reconciliation; those leads will not be resent.",
+                "Some provider lead outcomes need reconciliation; they will be checked before retry.",
+                "Campaign start timestamp is required for automatic launch.",
+                "Instantly schedule was not confirmed; retrying the same campaign before lead sync.",
+            }
+            or str(mapping.get("error_detail") or "").startswith("No eligible leads synced to Instantly.")
+        )
     )
     retryable_rejected_create = (
         mapping.get("status") == "failed"
@@ -394,6 +396,8 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
             raise RuntimeError("Instantly campaign schedule was not confirmed; lead sync was stopped safely.") from exc
 
     counts = {"synced": 0, "skipped": 0, "failed": 0, "unknown": 0}
+    provider_skip_totals = {"duplicates": 0, "already_in_campaign": 0,
+                            "invalid": 0, "blocked": 0, "skipped": 0, "skipped_count": 0}
     held_for_review = 0
     offset, page_size, provider_batch_size = 0, 500, 100
     automatic_steps = [step for step in campaign["steps"] if step.get("trigger_type", "scheduled") != "after_conversation"]
@@ -413,7 +417,14 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
         suppressed_mapping_rows: list[dict] = []
         for lead in leads:
             previous = states.get(str(lead["id"]))
-            if previous and previous.get("status") in {"synced", "skipped", "failed"}:
+            retry_provider_skip = bool(
+                previous and previous.get("status") == "skipped"
+                and any(phrase in str(previous.get("error_detail") or "").lower() for phrase in (
+                    "response did not identify the individual reason",
+                    "api did not return a lead-specific reason",
+                ))
+            )
+            if previous and previous.get("status") in {"synced", "skipped", "failed"} and not retry_provider_skip:
                 counts[previous["status"]] += 1
                 continue
             eligibility_reason = lead_eligibility_reason(lead, getattr(settings, "lead_eligibility_mode", "advisory"))
@@ -470,7 +481,11 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
                 batch_candidates = candidates[batch_start:batch_start + provider_batch_size]
                 batch_rows = mapping_rows[batch_start:batch_start + provider_batch_size]
                 previously_unknown = [item["email"] for item, row in zip(batch_candidates, batch_rows)
-                                      if states.get(str(row["lead_id"]), {}).get("status") == "unknown"]
+                                      if (states.get(str(row["lead_id"]), {}).get("status") == "unknown"
+                                          or (states.get(str(row["lead_id"]), {}).get("status") == "skipped"
+                                              and any(phrase in str(states.get(str(row["lead_id"]), {}).get("error_detail") or "").lower()
+                                                      for phrase in ("response did not identify the individual reason",
+                                                                     "api did not return a lead-specific reason"))))]
                 found: dict[str, str] = {}
                 if previously_unknown:
                     try:
@@ -532,9 +547,73 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
                     else:
                         returned = {int(item["index"]): item["id"]
                                     for item in result.get("created_leads", [])}
+                        for key in provider_skip_totals:
+                            provider_skip_totals[key] += int(result.get(key) or 0)
+                        missing_indexes = [index for index in range(len(pending)) if index not in returned]
+                        readback: dict[str, str] = {}
+                        if missing_indexes:
+                            try:
+                                readback = await list_campaign_leads(
+                                    provider_campaign_id,
+                                    [pending[index][0]["email"] for index in missing_indexes],
+                                    settings,
+                                )
+                            except InstantlyError:
+                                # The API's documented add response contains
+                                # aggregate counts, not per-lead IDs. Without a
+                                # successful read-back, keep the outcome
+                                # unresolved rather than falsely calling it a
+                                # duplicate or retrying a possibly successful write.
+                                for index in missing_indexes:
+                                    item, row = pending[index]
+                                    email = item["email"].strip().lower()
+                                    resolved_by_email[email] = {
+                                        "lead_id": row["lead_id"], "status": "unknown",
+                                        "error_detail": "Instantly accepted the request but lead read-back did not confirm this contact; reconcile before retrying.",
+                                    }
+                                    counts["unknown"] += 1
+                        provider_duplicates = max(
+                            int(result.get("duplicates") or 0),
+                            int(result.get("already_in_campaign") or 0),
+                        )
+                        provider_skipped_count = int(result.get("skipped_count") or 0)
+                        # Current API responses provide aggregate counters. First
+                        # subtract contacts confirmed by read-back (or marked
+                        # unknown after a failed read), then compare the provider
+                        # counters with the remaining per-lead outcomes.
+                        unresolved_indexes = [index for index in missing_indexes
+                                              if pending[index][0]["email"].strip().lower() not in readback
+                                              and pending[index][0]["email"].strip().lower() not in resolved_by_email]
+                        missing_count = len(unresolved_indexes)
+                        if (missing_count and provider_duplicates >= missing_count
+                                and not result.get("invalid") and not result.get("blocked")):
+                            skipped_detail = (
+                                "Already present in the Instantly workspace or campaign; skipped to avoid "
+                                "sending the same contact twice."
+                            )
+                        elif (missing_count and provider_skipped_count >= missing_count
+                              and not provider_duplicates and not result.get("invalid")
+                              and not result.get("blocked")):
+                            skipped_detail = (
+                                "Instantly skipped this lead because it already exists in the workspace "
+                                "or another campaign (workspace/campaign duplicate protection)."
+                            )
+                        elif missing_count == 1 and int(result.get("invalid") or 0) == 1:
+                            skipped_detail = "Instantly rejected this lead because its email address is invalid."
+                        elif missing_count == 1 and int(result.get("blocked") or 0) == 1:
+                            skipped_detail = "Instantly skipped this lead because the email is on its blocklist."
+                        else:
+                            skipped_detail = (
+                                "Instantly skipped this lead; the API did not return a lead-specific reason. "
+                                "It may already exist in another campaign in the workspace, but this is not confirmed. "
+                                f"Batch totals: {result.get('duplicates', 0)} duplicate(s), "
+                                f"{result.get('already_in_campaign', 0)} already in campaign, "
+                                f"{result.get('skipped_count', 0)} skipped by workspace/campaign rules, "
+                                f"{result.get('invalid', 0)} invalid, {result.get('blocked', 0)} blocklisted."
+                            )
                         for index, (item, row) in enumerate(pending):
                             email = item["email"].strip().lower()
-                            provider_id = returned.get(index)
+                            provider_id = returned.get(index) or readback.get(email)
                             if provider_id:
                                 resolved_by_email[email] = {
                                     "lead_id": row["lead_id"], "status": "synced",
@@ -542,11 +621,16 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
                                     "synced_at": datetime.now(UTC), "error_detail": None,
                                 }
                                 counts["synced"] += 1
+                            elif email in resolved_by_email:
+                                # A failed reconciliation read already marked
+                                # this outcome unknown; never overwrite it as a
+                                # provider skip.
+                                continue
                             else:
                                 resolved_by_email[email] = {
                                     "lead_id": row["lead_id"], "status": "skipped",
                                     "instantly_lead_id": None,
-                                    "error_detail": "Instantly accepted the batch but skipped this lead during validation or deduplication.",
+                                    "error_detail": skipped_detail,
                                 }
                                 counts["skipped"] += 1
                 await save_lead_mappings(settings, mapping["id"], list(resolved_by_email.values()),pool=pool)
@@ -576,8 +660,17 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
         result["launch"] = "already_active"
         return result
     if counts["synced"] < 1:
+        duplicate_skips = max(provider_skip_totals["duplicates"],
+                              provider_skip_totals["already_in_campaign"],
+                              provider_skip_totals["skipped_count"])
+        no_leads_detail = (
+            f"No new leads were added: Instantly found {duplicate_skips} contact(s) already in its "
+            "workspace or campaign and skipped them. Check each lead's sync reason before re-importing."
+            if duplicate_skips else
+            "No eligible leads synced to Instantly. Check the per-lead sync reasons before retrying."
+        )
         await update_campaign_mapping(settings, mapping["id"], {
-            "status": "failed", "error_detail": "No eligible leads synced to Instantly.",
+            "status": "failed", "error_detail": no_leads_detail,
         },pool=pool)
         result["launch"] = "held_no_eligible_leads"
         return result
