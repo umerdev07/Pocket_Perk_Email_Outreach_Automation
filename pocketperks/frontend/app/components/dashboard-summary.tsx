@@ -27,7 +27,8 @@ type RunDetail = {
   already_in_instantly_leads?: number;
   other_skipped_leads?: number;
   instant_sync_lead_total?: number;
-  instantly_leads?: Array<{ business_name: string; email: string; status: string; reason?: string | null }>;
+  instantly_leads?: Array<{ business_name: string; email: string; business_category?: string; status: string; reason?: string | null }>;
+  category_breakdown?: Array<{ business_category: string; lead_count: number; email_tasks: number; waiting_emails: number; not_added_emails: number; sent_emails: number; skipped_leads: number; already_in_instantly_leads: number }>;
   sync_status: string;
   sync_error?: string | null;
   created_at: string;
@@ -120,6 +121,7 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
   const [activeActivitySeries, setActiveActivitySeries] = useState<string[]>(["leads", "replies", "sent", "queued", "not_added", "bounced"]);
   const [selectedEmailStatus, setSelectedEmailStatus] = useState("");
   const [selectedRunId, setSelectedRunId] = useState("");
+  const [selectedRunCategory, setSelectedRunCategory] = useState("");
   const [selectedRunDetail, setSelectedRunDetail] = useState<RunDetail | null>(null);
   const [runDetailLoading, setRunDetailLoading] = useState(false);
   const [runDetailError, setRunDetailError] = useState("");
@@ -220,10 +222,19 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
   const emailStatuses = activity?.email_status?.filter(item => item.count > 0) || [];
   const emailStatusTotal = emailStatuses.reduce((total, item) => total + item.count, 0);
   const ringSegments = emailStatuses.map(item => ({ ...item, color: emailStatusColors[item.status] || "#7b8c83" }));
+  const categoryBreakdown = selectedRunDetail?.category_breakdown || [];
+  const visibleCategoryBreakdown = selectedRunCategory
+    ? categoryBreakdown.filter(item => item.business_category === selectedRunCategory) : categoryBreakdown;
   const skippedInstantlyLeads = (selectedRunDetail?.instantly_leads || []).filter(lead =>
-    lead.status === "already_instantly" || lead.status === "skipped");
+    (lead.status === "already_instantly" || lead.status === "skipped") &&
+    (!selectedRunCategory || lead.business_category === selectedRunCategory));
   const skippedInstantlyTotal = (selectedRunDetail?.already_in_instantly_leads || 0)
     + (selectedRunDetail?.other_skipped_leads || 0);
+  const visibleSkippedTotal = selectedRunCategory
+    ? visibleCategoryBreakdown.reduce((total, item) => total + item.skipped_leads, 0) : skippedInstantlyTotal;
+  const visibleAlreadyInInstantly = selectedRunCategory
+    ? visibleCategoryBreakdown.reduce((total, item) => total + item.already_in_instantly_leads, 0)
+    : selectedRunDetail?.already_in_instantly_leads || 0;
   const formatStatus = (value: string) => ({
     queued: "Waiting email tasks",
     pending_review: "Needs review",
@@ -328,6 +339,19 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
           </option>)}
         </select></label></div>
         {runDetailLoading ? <p className="chart-empty">Loading selected campaign activity…</p> : runDetailError ? <p role="alert" className="chart-empty">{runDetailError}</p> : selectedRunDetail && <>
+          <div className="latest-run-category-filter">
+            <label>Business category <select aria-label="Filter selected campaign by business category" value={selectedRunCategory}
+              onChange={event => setSelectedRunCategory(event.target.value)}>
+              <option value="">All categories</option>
+              {categoryBreakdown.map(item => <option key={item.business_category} value={item.business_category}>{item.business_category}</option>)}
+            </select></label>
+          </div>
+          {!!visibleCategoryBreakdown.length && <div className="latest-run-category-metrics" aria-label="Email totals by business category">
+            {visibleCategoryBreakdown.map(item => <div key={item.business_category}>
+              <small>{item.business_category} · {item.lead_count} leads · {item.email_tasks} emails</small>
+              <b>{item.waiting_emails} waiting · {item.not_added_emails} not added · {item.sent_emails} sent</b>
+            </div>)}
+          </div>}
           <div className="run-history-status"><span className={`badge ${selectedRunDetail.status}`}>{selectedRunDetail.status === "completed" ? "Emails prepared" : formatStatus(selectedRunDetail.status)}</span><span className={`badge ${selectedRunDetail.sync_status === "failed" ? "failed" : selectedRunDetail.sync_status}`}>{runStatusLabel(selectedRunDetail)}</span><small>Run started {new Date(selectedRunDetail.created_at).toLocaleString()}</small>{["active", "scheduled", "launching"].includes(selectedRunDetail.sync_status) && <button type="button" className="secondary-button" disabled={runControlBusy} onClick={() => void controlSelectedRun("pause")}>{runControlBusy ? "Pausing…" : "Pause"}</button>}{selectedRunDetail.sync_status === "paused" && <button type="button" className="secondary-button" disabled={runControlBusy} onClick={() => void controlSelectedRun("resume")}>{runControlBusy ? "Resuming…" : "Resume"}</button>}</div>
           {runControlError && <p className="latest-run-warning" role="alert">{runControlError}</p>}
           {selectedRunDetail.sync_status === "failed" && selectedRunDetail.sync_error && <p className="latest-run-warning" role="status">{selectedRunDetail.sync_error}</p>}
@@ -345,7 +369,7 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
           </div>
           <section className="instant-sync-outcomes" aria-label="Skipped Instantly leads">
             <div className="instant-sync-outcomes-heading"><div><h3>Skipped lead results</h3>
-              <p>{selectedRunDetail.already_in_instantly_leads ?? 0} already in Instantly · {selectedRunDetail.other_skipped_leads ?? 0} other skipped</p>
+              <p>{visibleAlreadyInInstantly} already in Instantly · {Math.max(0, visibleSkippedTotal - visibleAlreadyInInstantly)} other skipped</p>
             </div></div>
             {skippedInstantlyLeads.length ? <div className="instant-sync-lead-list">{skippedInstantlyLeads.map((lead, index) => {
                 const label = lead.status === "already_instantly" ? "Already in Instantly · skipped" : "Skipped";
@@ -355,8 +379,8 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
                     {lead.reason && <small>{lead.reason}</small>}</div>
                 </div>;
               })}</div> : <p className="instant-sync-no-skips">No skipped leads for this campaign run.</p>}
-            {skippedInstantlyTotal > skippedInstantlyLeads.length &&
-              <small className="latest-run-note">Showing {skippedInstantlyLeads.length} of {skippedInstantlyTotal} skipped leads.</small>}
+            {visibleSkippedTotal > skippedInstantlyLeads.length &&
+              <small className="latest-run-note">Showing {skippedInstantlyLeads.length} of {visibleSkippedTotal} skipped leads.</small>}
           </section>
           <small className="latest-run-note">Counts above belong to the selected run. Workspace totals are shown in the cards above.</small>
         </>}

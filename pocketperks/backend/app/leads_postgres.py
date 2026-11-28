@@ -4,7 +4,7 @@ import json
 import re
 from datetime import datetime
 
-from app.automatic_campaign_templates import ensure_template_campaign
+from app.automatic_campaign_templates import GENERIC_TEMPLATE_CATEGORY, ensure_template_campaign
 from app.campaign_runs_db import _campaign_window_estimate
 
 
@@ -49,65 +49,54 @@ async def suppressed_emails(pool, emails: set[str]) -> set[str]:
 async def _queue_automatic_personalization(connection, batch_id: str) -> list[dict]:
     imported = await connection.fetch(
         "select id,business_category from public.leads where batch_id=$1::uuid", batch_id)
-    leads_by_category: dict[str, dict] = {}
-    for lead in imported:
-        category_label = str(lead["business_category"] or "").strip()
-        template_category = lead_template_category(category_label)
-        if template_category is None:
-            continue
-        standard = template_category in {"cafe", "pub", "salon"}
-        filter_category = template_category if standard else category_label
-        display_label = ({"cafe": "cafe", "pub": "pub", "salon": "beauty salon"}.get(template_category)
-                         if standard else category_label or "general business")
-        group = leads_by_category.setdefault(template_category, {
-            "lead_ids": [], "filter_category": filter_category, "display_label": display_label})
-        group["lead_ids"].append(str(lead["id"]))
+    if not imported:
+        return []
 
-    queued = []
-    for template_category, group in leads_by_category.items():
-        template_id, _created = await ensure_template_campaign(
-            connection, template_category, group["display_label"])
-        eligible_id = await connection.fetchval(
-            """select c.id from public.campaigns c where c.id=$1::uuid
-                 and exists(select 1 from public.campaign_steps s where s.campaign_id=c.id)
-                 and not exists(select 1 from public.campaign_steps s
-                   left join public.generic_drafts d on d.step_id=s.id
-                   where s.campaign_id=c.id and (d.id is null or d.status<>'approved'))
-                 and not exists(select 1 from public.campaign_runs r
-                   where r.campaign_id=c.id and r.batch_id=$2::uuid and r.draft_only)
-               limit 1""", template_id, batch_id)
-        if eligible_id is None:
-            continue
-        campaign = await connection.fetchrow(
-            """select c.id,c.start_at,c.end_at,c.timezone,c.daily_send_start,c.daily_send_end,
-                      c.sending_days,c.daily_email_limit,
-                      coalesce(jsonb_agg(jsonb_build_object('step_number',s.step_number,
-                        'delay_days',s.delay_days,'delay_minutes',s.delay_minutes,
-                        'trigger_type',s.trigger_type) order by s.step_number)
-                        filter(where s.id is not null),'[]'::jsonb) as campaign_steps
-                 from public.campaigns c left join public.campaign_steps s on s.campaign_id=c.id
-                where c.id=$1::uuid group by c.id""", template_id)
-        daily_limit = max(1, int(campaign["daily_email_limit"] or 100)) if campaign else 100
-        estimate = _campaign_window_estimate(
-            dict(campaign), len(group["lead_ids"]), [{"daily_limit": daily_limit, "sending_gap": 0}]
-        ) if campaign else None
-        if estimate is None or estimate.get("too_long"):
-            raise RuntimeError("Could not calculate a valid campaign start and end window for the imported lead batch.")
-        schedule_start = datetime.fromisoformat(estimate["recommended_start_at"].replace("Z", "+00:00"))
-        schedule_end = datetime.fromisoformat(estimate["recommended_end_at"].replace("Z", "+00:00"))
-        row = await connection.fetchrow(
-            """insert into public.campaign_runs
-                 (campaign_id,batch_id,status,total_leads,draft_only,lead_category,template_category,
-                  schedule_start_at,schedule_end_at)
-               values($1::uuid,$2::uuid,'running',$3,true,$4,$5,$6::timestamptz,$7::timestamptz)
-               returning id,status,total_leads""",
-            template_id, batch_id, len(group["lead_ids"]), group["filter_category"], template_category,
-            schedule_start, schedule_end)
-        queued.append({"run_id": str(row["id"]), "category": template_category,
-                       "status": row["status"], "lead_count": row["total_leads"],
-                       "schedule_start_at": schedule_start, "schedule_end_at": schedule_end,
-                       "timezone": campaign["timezone"]})
-    return queued
+    # A batch gets one run and one provider campaign across every category.
+    # Personalization still gets each lead's own category as input.
+    lead_ids = [str(lead["id"]) for lead in imported]
+    template_id, _created = await ensure_template_campaign(
+        connection, GENERIC_TEMPLATE_CATEGORY, "local business")
+    eligible_id = await connection.fetchval(
+        """select c.id from public.campaigns c where c.id=$1::uuid
+             and exists(select 1 from public.campaign_steps s where s.campaign_id=c.id)
+             and not exists(select 1 from public.campaign_steps s
+               left join public.generic_drafts d on d.step_id=s.id
+               where s.campaign_id=c.id and (d.id is null or d.status<>'approved'))
+             and not exists(select 1 from public.campaign_runs r
+               where r.campaign_id=c.id and r.batch_id=$2::uuid and r.draft_only)
+           limit 1""", template_id, batch_id)
+    if eligible_id is None:
+        return []
+    campaign = await connection.fetchrow(
+        """select c.id,c.start_at,c.end_at,c.timezone,c.daily_send_start,c.daily_send_end,
+                  c.sending_days,c.daily_email_limit,
+                  coalesce(jsonb_agg(jsonb_build_object('step_number',s.step_number,
+                    'delay_days',s.delay_days,'delay_minutes',s.delay_minutes,
+                    'trigger_type',s.trigger_type) order by s.step_number)
+                    filter(where s.id is not null),'[]'::jsonb) as campaign_steps
+             from public.campaigns c left join public.campaign_steps s on s.campaign_id=c.id
+            where c.id=$1::uuid group by c.id""", template_id)
+    daily_limit = max(1, int(campaign["daily_email_limit"] or 100)) if campaign else 100
+    estimate = _campaign_window_estimate(
+        dict(campaign), len(lead_ids), [{"daily_limit": daily_limit, "sending_gap": 0}]
+    ) if campaign else None
+    if estimate is None or estimate.get("too_long"):
+        raise RuntimeError("Could not calculate a valid campaign start and end window for the imported lead batch.")
+    schedule_start = datetime.fromisoformat(estimate["recommended_start_at"].replace("Z", "+00:00"))
+    schedule_end = datetime.fromisoformat(estimate["recommended_end_at"].replace("Z", "+00:00"))
+    row = await connection.fetchrow(
+        """insert into public.campaign_runs
+             (campaign_id,batch_id,status,total_leads,draft_only,lead_category,template_category,
+              schedule_start_at,schedule_end_at)
+           values($1::uuid,$2::uuid,'running',$3,true,$4,$5,$6::timestamptz,$7::timestamptz)
+           returning id,status,total_leads""",
+        template_id, batch_id, len(lead_ids), "All categories", GENERIC_TEMPLATE_CATEGORY,
+        schedule_start, schedule_end)
+    return [{"run_id": str(row["id"]), "category": GENERIC_TEMPLATE_CATEGORY,
+             "status": row["status"], "lead_count": row["total_leads"],
+             "schedule_start_at": schedule_start, "schedule_end_at": schedule_end,
+             "timezone": campaign["timezone"]}]
 
 
 async def queue_automatic_personalization_for_batch(pool, batch_id: str) -> list[dict]:
@@ -157,12 +146,13 @@ async def auto_draft_run_summary(pool, batch_id: str) -> dict:
         from public.campaign_runs r join public.campaigns c on c.id=r.campaign_id
         where r.batch_id=$1::uuid and r.draft_only order by r.created_at,r.id""", batch_id)
     ready = {row["template_category"] for row in rows}
+    generic_template_ready = GENERIC_TEMPLATE_CATEGORY in ready
     leads = await pool.fetch("select business_category,count(*)::int amount from public.leads where batch_id=$1::uuid group by business_category", batch_id)
     unmatched: dict[tuple[str, str], int] = {}
     for lead in leads:
         label = str(lead["business_category"] or "Unspecified")
         category = lead_template_category(lead["business_category"])
-        if category not in ready:
+        if not generic_template_ready and category not in ready:
             reason = "template_not_found_or_not_ready" if category else "category_not_mapped"
             unmatched[(label, reason)] = unmatched.get((label, reason), 0) + int(lead["amount"])
     return {"runs": [{"run_id": str(row["id"]), "campaign_id": str(row["campaign_id"]),
@@ -206,7 +196,12 @@ async def delivery_progress(pool) -> dict:
     sync = await pool.fetchrow("""select count(*)::int total,
         count(*) filter(where lm.status='synced')::int synced,
         count(*) filter(where lm.status='pending' or lm.status='unknown')::int pending,
-        count(*) filter(where lm.status='failed' or lm.status='skipped')::int attention,
+        count(*) filter(where lm.status='skipped' and (lm.error_detail like
+          'Already present in the Instantly workspace or campaign%' or
+          lm.error_detail like 'Instantly skipped this lead because it already exists in the workspace%'))::int duplicate_skipped,
+        count(*) filter(where lm.status='failed' or (lm.status='skipped' and coalesce(lm.error_detail,'') not like
+          'Already present in the Instantly workspace or campaign%' and coalesce(lm.error_detail,'') not like
+          'Instantly skipped this lead because it already exists in the workspace%'))::int attention,
         count(distinct cm.run_id) as campaign_count,
         count(distinct cm.run_id) filter(where cm.status='active')::int active_campaigns,
         count(distinct cm.run_id) filter(where cm.status='scheduled')::int scheduled_campaigns
@@ -244,7 +239,9 @@ async def batch_details(pool, batch_id: str, *, view: str, limit: int, offset: i
               (r.template_category='cafe' and (lower(coalesce(l.business_category,'')) like '%cafe%' or lower(coalesce(l.business_category,'')) like '%café%' or lower(coalesce(l.business_category,'')) like '%coffee%')) or
               (r.template_category='pub' and (lower(coalesce(l.business_category,'')) like '%pub%' or lower(coalesce(l.business_category,'')) like '%freehouse%' or lower(coalesce(l.business_category,'')) like '%free house%' or lower(coalesce(l.business_category,'')) like '%ale house%' or lower(coalesce(l.business_category,'')) like '%micropub%' or lower(coalesce(l.business_category,'')) like '%tavern%' or lower(coalesce(l.business_category,'')) like '%inn%')) or
               (r.template_category='salon' and (lower(coalesce(l.business_category,'')) like '%beauty%' or lower(coalesce(l.business_category,'')) like '%salon%' or lower(coalesce(l.business_category,'')) like '%aesthetic%' or lower(coalesce(l.business_category,'')) like '%skin clinic%' or lower(coalesce(l.business_category,'')) like '%nail%')) or
-              (r.template_category like 'custom:%' and lower(coalesce(r.lead_category,''))=lower(coalesce(l.business_category,'')))
+              (r.template_category='custom:all-businesses') or
+              (r.template_category like 'custom:%' and r.template_category<>'custom:all-businesses'
+                 and lower(coalesce(r.lead_category,''))=lower(coalesce(l.business_category,'')))
             )
             left join public.personalized_emails pe on pe.run_id=r.id and pe.lead_id=l.id
             left join lateral (select count(*)::int step_count from public.campaign_steps s where s.campaign_id=r.campaign_id) target on true
