@@ -44,7 +44,7 @@ async def load_lead_page(pool, batch_id: str, *, offset: int, limit: int,
             """select id,business_name,first_name,business_category,email,city,website,
                       verification_result,quality_flags
                  from public.leads where batch_id=$1::uuid
-                   and (($4::text is null)
+                   and (($4::text is null or $4='custom:all-businesses')
                      or ($4='cafe' and (lower(coalesce(business_category,'')) like '%cafe%'
                                           or lower(coalesce(business_category,'')) like '%café%'
                                           or lower(coalesce(business_category,'')) like '%coffee%'))

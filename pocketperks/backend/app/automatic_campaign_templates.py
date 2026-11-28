@@ -1,4 +1,4 @@
-"""Provision safe, reusable draft-only campaign templates by lead category."""
+"""Provision a safe, reusable campaign template for mixed-category lead batches."""
 from datetime import UTC, datetime, timedelta
 
 
@@ -20,9 +20,12 @@ _STEPS = [
 ]
 
 
-def _instructions(category_label: str) -> str:
+GENERIC_TEMPLATE_CATEGORY = "custom:all-businesses"
+
+
+def _instructions(category_label: str = "local business") -> str:
     return (
-        f"Prepare a concise British-English outreach sequence for an independent {category_label} business. "
+        f"Prepare a concise British-English outreach sequence for an independent {category_label}. "
         "Explain PocketPerks' phone-based digital loyalty card as an alternative to paper loyalty cards. "
         "Use only approved product facts, do not assume how the business operates, and invite the reader to a "
         "12-minute demo where appropriate. The core card has no monthly subscription; paid messaging is optional."
@@ -48,6 +51,16 @@ async def ensure_template_campaign(connection, template_category: str, category_
             "update public.campaigns set sending_days=array( "
             "select distinct day from unnest(sending_days || array[0,6]::smallint[]) as days(day) "
             "order by day) where id=$1::uuid and not (sending_days @> array[0,6]::smallint[])", existing)
+        if template_category == GENERIC_TEMPLATE_CATEGORY:
+            # Email 2 follows after three days; emails 3–7 follow daily.
+            # Keep stored delays aligned with the shared template on startup.
+            await connection.execute(
+                """update public.campaign_steps
+                      set delay_minutes=case step_number when 1 then 0 when 2 then 4320 else 1440 end,
+                          delay_days=case step_number when 1 then 0 when 2 then 3 else 1 end
+                    where campaign_id=$1::uuid and step_number between 1 and 7""",
+                existing,
+            )
         return str(existing), False
 
     now = datetime.now(UTC)
@@ -78,8 +91,7 @@ async def ensure_template_campaign(connection, template_category: str, category_
 
 
 async def ensure_default_templates(pool) -> None:
-    """Install the three standard lead-finder templates during backend startup."""
+    """Install the single mixed-category template during backend startup."""
     async with pool.acquire() as connection:
         async with connection.transaction():
-            for category, label in (("cafe", "cafe"), ("pub", "pub"), ("salon", "beauty salon")):
-                await ensure_template_campaign(connection, category, label)
+            await ensure_template_campaign(connection, GENERIC_TEMPLATE_CATEGORY, "local business")

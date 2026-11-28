@@ -329,10 +329,30 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
     retryable_sync_failure = retryable_sync_failure or retryable_rejected_create
     if mapping.get("status") == "failed" and not retryable_sync_failure:
         raise RuntimeError("Instantly campaign mapping is failed; reconcile provider state before retrying.")
+    scheduled_at = run.get("schedule_start_at")
+    schedule_timezone = str(getattr(settings, "instantly_schedule_timezone", LEGACY_SCHEDULE_TIMEZONE)
+                            or campaign.get("timezone") or LEGACY_SCHEDULE_TIMEZONE)
+    if scheduled_at:
+        local_start = scheduled_at.astimezone(ZoneInfo(schedule_timezone))
+        category_labels = [" ".join(str(label).split()) for label in run.get("category_labels", [])
+                           if str(label).strip()]
+        category_count = int(run.get("category_count") or len(category_labels))
+        if category_count == 1 and category_labels:
+            category_label = category_labels[0]
+        elif category_count == 2 and len(category_labels) >= 2:
+            category_label = " + ".join(category_labels[:2])
+        elif category_count:
+            category_label = f"{category_labels[0]} + {category_count - 1} more" if category_labels else "Mixed Categories"
+        else:
+            category_label = "Mixed Categories"
+        # Keep the provider campaign identifiable by category and its own run
+        # start, while retaining a stable PocketPerks template name in our DB.
+        campaign = {**campaign, "name":
+                    f"PocketPerks | {category_label[:70]} | {local_start:%d %b %Y %H:%M} {schedule_timezone}"}
+
     campaign_payload = build_campaign_payload(campaign, campaign["steps"],
                                               sender_emails=sender_emails,
-                                              schedule_timezone_name=getattr(
-                                                  settings, "instantly_schedule_timezone", LEGACY_SCHEDULE_TIMEZONE))
+                                              schedule_timezone_name=schedule_timezone)
     if not provider_campaign_id:
         if mapping.get("status") == "failed" and not retryable_rejected_create:
             raise RuntimeError("Instantly campaign creation needs manual reconciliation before retry.")

@@ -134,6 +134,11 @@ async def load_sync_run_context(pool,run_id):
                    r.schedule_start_at,r.schedule_end_at,r.draft_only,r.total_leads,r.lead_category
             from public.campaign_runs r where r.id=$1::uuid""",run_id)
         if not run:raise HTTPException(status_code=404,detail="Campaign run not found.")
+        categories=await conn.fetch("""select distinct nullif(btrim(business_category),'') category
+            from public.leads where batch_id=$1::uuid and nullif(btrim(business_category),'') is not null
+            order by category limit 3""",run["batch_id"])
+        category_count=await conn.fetchval("""select count(distinct nullif(btrim(business_category),''))
+            from public.leads where batch_id=$1::uuid""",run["batch_id"])
         campaign=await conn.fetchrow("""select id,name,total_emails,start_date,end_date,start_at,end_at,timezone,daily_send_start,
             daily_send_end,sending_days,daily_email_limit,status from public.campaigns where id=$1::uuid""",run["campaign_id"])
         steps=await conn.fetch("""select s.id,s.step_number,s.delay_days,s.delay_minutes,s.trigger_type,d.id draft_id,d.status draft_status
@@ -141,6 +146,8 @@ async def load_sync_run_context(pool,run_id):
     if run["status"]!="completed":raise HTTPException(status_code=409,detail="Personalization must finish before Instantly sync.")
     if not campaign:raise HTTPException(status_code=404,detail="Campaign not found.")
     c=dict(campaign); r=dict(run)
+    r["category_labels"]=[row["category"] for row in categories]
+    r["category_count"]=int(category_count or 0)
     if c["status"]!="approved":raise HTTPException(status_code=409,detail="Campaign must remain approved before Instantly sync.")
     if r["schedule_start_at"]:
         c["start_at"] = r["schedule_start_at"]
