@@ -30,6 +30,7 @@ def test_import_normalizes_and_counts_duplicates_invalid_and_rejected():
     csv_data = HEADERS + "Cafe,coffee, TEST@EXAMPLE.CO.UK ,,,Leeds,,,,,\n" + "Cafe2,coffee,test@example.co.uk,,,Leeds,,,,,\n" + "Cafe3,coffee,broken,,,Leeds,,,,,\n" + ",coffee,x@y.co.uk,,,,,,,,\n"
     with patch("app.routers.leads.leads_postgres.existing_values", new=AsyncMock(return_value=(set(), set()))), \
          patch("app.routers.leads.leads_postgres.suppressed_emails", new=AsyncMock(return_value=set())), \
+         patch("app.routers.leads.leads_postgres.auto_draft_run_summary", new=AsyncMock(return_value={"runs": [], "unmatched_categories": []})), \
          patch("app.routers.leads.leads_postgres.persist_import", new=AsyncMock(return_value="batch-123")) as persist:
         response = _client().post("/api/leads/import", files={"file": ("leads.csv", io.BytesIO(csv_data.encode()), "text/csv")})
     assert response.status_code == 200
@@ -46,6 +47,7 @@ def test_import_preview_is_limited_to_twenty_but_counts_all_rows():
     rows = "".join(f"Cafe{i},coffee,cafe{i}@example.co.uk,,https://www.cafe{i}.co.uk,Leeds,,,,,\n" for i in range(25))
     with patch("app.routers.leads.leads_postgres.existing_values", new=AsyncMock(return_value=(set(), set()))), \
          patch("app.routers.leads.leads_postgres.suppressed_emails", new=AsyncMock(return_value=set())), \
+         patch("app.routers.leads.leads_postgres.auto_draft_run_summary", new=AsyncMock(return_value={"runs": [], "unmatched_categories": []})), \
          patch("app.routers.leads.leads_postgres.persist_import", new=AsyncMock(return_value="batch-1")):
         body = _client().post("/api/leads/import", files={"file": ("leads.csv", io.BytesIO((HEADERS + rows).encode()), "text/csv")}).json()
     assert len(body["preview"]) == 20
@@ -68,6 +70,7 @@ def test_import_xlsx_first_sheet_uses_shared_normalization_and_save():
     data = _xlsx_bytes(rows=[["Cafe", "coffee", " TEST@EXAMPLE.CO.UK ", "", "https://www.cafe.co.uk", "Leeds", "", "", "", "", ""]])
     with patch("app.routers.leads.leads_postgres.existing_values", new=AsyncMock(return_value=(set(), set()))), \
          patch("app.routers.leads.leads_postgres.suppressed_emails", new=AsyncMock(return_value=set())), \
+         patch("app.routers.leads.leads_postgres.auto_draft_run_summary", new=AsyncMock(return_value={"runs": [], "unmatched_categories": []})), \
          patch("app.routers.leads.leads_postgres.persist_import", new=AsyncMock(return_value="xlsx-batch")):
         response = _client().post("/api/leads/import", files={"file": ("leads.xlsx", io.BytesIO(data), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
     assert response.status_code == 200
@@ -87,6 +90,7 @@ def test_import_google_sheet_xlsx_reads_and_preserves_all_seventeen_columns():
     data = _xlsx_bytes(headers=GOOGLE_SHEET_HEADERS, rows=[row])
     with patch("app.routers.leads.leads_postgres.existing_values", new=AsyncMock(return_value=(set(), set()))), \
          patch("app.routers.leads.leads_postgres.suppressed_emails", new=AsyncMock(return_value=set())), \
+         patch("app.routers.leads.leads_postgres.auto_draft_run_summary", new=AsyncMock(return_value={"runs": [], "unmatched_categories": []})), \
          patch("app.routers.leads.leads_postgres.persist_import", new=AsyncMock(return_value="sheet-batch")) as persist:
         response = _client().post("/api/leads/import", files={"file": ("sheet.xlsx", io.BytesIO(data), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
 
@@ -141,6 +145,7 @@ def test_sheet_integration_endpoint_uses_import_checks_and_returns_batch_summary
     persisted = AsyncMock(return_value="sheet-batch-123")
     with patch("app.routers.leads.leads_postgres.existing_values", new=AsyncMock(return_value=(set(), set()))), \
          patch("app.routers.leads.leads_postgres.suppressed_emails", new=AsyncMock(return_value=set())), \
+         patch("app.routers.leads.leads_postgres.auto_draft_run_summary", new=AsyncMock(return_value={"runs": [], "unmatched_categories": []})), \
          patch("app.routers.leads.leads_postgres.persist_import", new=persisted):
         result = asyncio.run(import_sheet_leads(payload, _integration_request(), "test-integration-key"))
 

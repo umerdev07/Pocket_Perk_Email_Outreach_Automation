@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import hmac
 import io
 import re
@@ -265,7 +266,9 @@ async def import_leads(file: UploadFile = File(...), request: Request = None):
         raise HTTPException(status_code=400, detail="CSV must be valid UTF-8 text.")
 
 
-async def _import_lead_content(filename: str, content: bytes, request: Request) -> dict:
+async def _import_lead_content(filename: str, content: bytes, request: Request, *,
+                              source_run_id: str | None = None,
+                              source_payload_hash: str | None = None) -> dict:
     if not content:
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
@@ -310,10 +313,26 @@ async def _import_lead_content(filename: str, content: bytes, request: Request) 
         row["status"] = status
         if len(preview) < 20:
             preview.append({k: v for k, v in row.items() if k != "row"})
-    batch_id = await leads_postgres.persist_import(pool, filename, rows, counts)
+    persisted = await leads_postgres.persist_import(
+        pool, filename, rows, counts, source_run_id=source_run_id,
+        source_payload_hash=source_payload_hash, return_created=True)
+    if isinstance(persisted, tuple):
+        batch_id, created = persisted
+    else:  # Keep compatibility with small repository adapters and older tests.
+        batch_id, created = str(persisted), True
+    if not created:
+        existing = await pool.fetchrow("""select total_rows,imported_count,duplicate_count,invalid_count,
+            rejected_count,suppressed_count from public.lead_batches where id=$1::uuid""", batch_id)
+        counts = {key: int(existing[column] or 0) for key, column in {
+            "imported": "imported_count", "duplicate": "duplicate_count", "invalid": "invalid_count",
+            "rejected": "rejected_count", "suppressed": "suppressed_count"}.items()}
+        total_rows = int(existing["total_rows"] or 0)
+    else:
+        total_rows = len(rows)
     automation = await leads_postgres.auto_draft_run_summary(pool, batch_id)
-    return {"batch_id": batch_id, "preview": preview, "summary": counts, "total_rows": len(rows),
-            "automatic_personalization": automation}
+    return {"batch_id": batch_id, "preview": preview if created else [], "summary": counts,
+            "total_rows": total_rows, "status": "accepted_in_pocketperks",
+            "idempotent_replay": not created, "automatic_personalization": automation}
 
 
 @integration_router.post("/leads/import")
@@ -352,6 +371,27 @@ async def import_sheet_leads(
     content = output.getvalue().encode("utf-8")
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Integration batch is too large. Maximum size is 15 MB.")
-    result = await _import_lead_content(filename, content, request)
+    result = await _import_lead_content(filename, content, request,
+        source_run_id=payload.source_run_id, source_payload_hash=hashlib.sha256(content).hexdigest())
     result["source_run_id"] = payload.source_run_id
     return result
+
+
+@integration_router.get("/leads/import/{source_run_id}/status")
+async def sheet_import_status(
+    source_run_id: str,
+    request: Request,
+    integration_key: str | None = Header(default=None, alias="X-PocketPerks-Import-Key"),
+):
+    """Expose safe per-email processing states to the trusted n8n workflow."""
+    settings = request.app.state.settings
+    expected_key = settings.lead_import_api_key.strip()
+    supplied_key = integration_key or ""
+    if not expected_key:
+        raise HTTPException(status_code=503, detail="Automated lead import is not configured.")
+    if not supplied_key or not hmac.compare_digest(supplied_key, expected_key):
+        raise HTTPException(status_code=401, detail="Invalid integration credentials.")
+    pool = getattr(request.app.state, "postgres_pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail="Lead storage is temporarily unavailable.")
+    return await leads_postgres.get_sheet_import_status(pool, source_run_id)

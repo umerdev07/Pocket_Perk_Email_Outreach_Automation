@@ -77,7 +77,7 @@ def _safe_account(account: dict[str, Any]) -> dict[str, Any]:
     """Return only sender account fields needed for a safe connection review."""
     allowed = (
         "email", "status", "warmup_status", "provider_code", "setup_pending",
-        "is_managed_account", "daily_limit", "sending_gap",
+        "is_managed_account", "daily_limit", "sending_gap", "enable_slow_ramp",
     )
     return {key: account[key] for key in allowed if key in account}
 

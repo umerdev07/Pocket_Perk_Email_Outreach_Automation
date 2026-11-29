@@ -36,6 +36,11 @@ async def claim_capacity_reservation(settings: Settings, run_id: str, daily_capa
     return await fn(_pool_or_fail(pool), run_id, daily_capacity)
 
 
+async def ensure_capacity_reservation(settings: Settings, run_id: str, daily_capacity: int, pool=None) -> bool:
+    from app.instantly_sync_postgres import ensure_capacity_reservation as fn
+    return await fn(_pool_or_fail(pool), run_id, daily_capacity)
+
+
 async def get_capacity_reservation(settings: Settings, run_id: str, pool=None):
     from app.instantly_sync_postgres import get_capacity_reservation as fn
     return await fn(_pool_or_fail(pool), run_id)

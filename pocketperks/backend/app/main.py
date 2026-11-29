@@ -88,7 +88,7 @@ def create_app(*, auth_enabled: bool = True, queue_worker_enabled: bool = False)
         CORSMiddleware,
         allow_origins=[settings.frontend_origin],
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization"],
+        allow_headers=["Content-Type", "Authorization", "X-PocketPerks-Import-Key"],
         allow_credentials=True,
     )
 
@@ -97,6 +97,7 @@ def create_app(*, auth_enabled: bool = True, queue_worker_enabled: bool = False)
         path = request.url.path
         if (not auth_enabled or not path.startswith("/api/") or path == "/api/health"
                 or (path == "/api/integrations/leads/import" and request.method == "POST")
+                or (path.startswith("/api/integrations/leads/import/") and path.endswith("/status") and request.method == "GET")
                 or (path == "/api/webhooks/instantly" and request.method == "POST")
                 or path in {"/api/auth/sign-in", "/api/auth/refresh", "/api/auth/sign-out",
                             "/api/auth/password-reset", "/api/auth/password-reset/confirm",

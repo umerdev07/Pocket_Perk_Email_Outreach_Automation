@@ -52,6 +52,10 @@ type Summary = {
   instantly_auto_launch_enabled: boolean;
   daily_email_capacity: number;
   provider_daily_email_capacity?: number;
+  daily_email_capacity_is_configured_maximum?: boolean;
+  effective_daily_email_capacity?: number | null;
+  ramp_status_available?: boolean;
+  ramp_enabled_inbox_count?: number;
   capacity_sync_available?: boolean;
   eligible_inbox_count?: number;
   capacity_source?: string;
@@ -197,7 +201,7 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
     { label: "Bounce events", value: summary.bounce_activity?.total || 0, hint: summary.bounce_activity?.available === false ? "Details unavailable" : `${summary.bounce_activity?.hard || 0} hard · ${summary.bounce_activity?.soft || 0} temporary · ${summary.bounce_activity?.unknown || 0} need review`, tone: "amber" },
     { label: "Emails being prepared", value: summary.active_runs, hint: "Currently processing", tone: "blue" },
     { label: "Active sending campaigns", value: summary.instantly_active_campaigns, hint: `${summary.instantly_completed_campaigns} completed · ${Math.max(0, summary.instantly_campaigns - summary.instantly_active_campaigns - summary.instantly_completed_campaigns)} other provider records may be drafts, scheduled, paused or need attention${summary.instantly_auto_launch_enabled ? " · automatic start on" : " · automatic start is off"}`, tone: "violet" },
-    { label: "Shared daily sending limit", value: summary.capacity_sync_available === false ? "Unavailable" : `${summary.daily_email_capacity}/day`, hint: summary.capacity_sync_available === false ? "Could not refresh Instantly inbox limits. Try Refresh again." : `From ${summary.eligible_inbox_count ?? "connected"} active inboxes · ${summary.reserved_daily_emails} reserved · ${summary.remaining_daily_emails} available.`, tone: "blue" },
+    { label: "Configured daily sending maximum", value: summary.capacity_sync_available === false ? "Unavailable" : `${summary.daily_email_capacity}/day`, hint: summary.capacity_sync_available === false ? "Could not refresh Instantly inbox limits. Try Refresh again." : `Maximum across ${summary.eligible_inbox_count ?? "connected"} active inboxes · ${summary.reserved_daily_emails} reserved against this maximum. ${summary.ramp_status_available ? `Instantly Slow Ramp is on for ${summary.ramp_enabled_inbox_count ?? 0}/${summary.eligible_inbox_count ?? 0} inboxes` : "Instantly Slow Ramp status is unavailable"}; current ramp-adjusted capacity is not reported by Instantly.`, tone: "blue" },
     { label: "Upcoming campaign plans", value: summary.upcoming_capacity_runs.length, hint: summary.upcoming_capacity_runs.length ? `Estimated ${summary.upcoming_estimated_daily_emails}/day · campaign caps total ${summary.upcoming_campaign_daily_caps}/day` : "No future campaigns in the capacity queue", tone: "violet" },
     { label: "Waiting for sending capacity", value: summary.queued_capacity_runs, hint: "Campaigns will sync automatically as capacity opens", tone: "amber" },
     { label: "Lead entries synced to Instantly", value: summary.instantly_leads_synced, hint: "Available for scheduled campaign sending", tone: "green" },

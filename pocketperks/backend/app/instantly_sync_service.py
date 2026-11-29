@@ -13,6 +13,7 @@ from app.instantly_capacity import fetch_workspace_capacity
 from app.lead_eligibility import lead_eligibility_reason
 from app.instantly_sync_db import (create_campaign_mapping, get_lead_mapping_statuses,
                                    get_campaign_mapping_for_run, claim_capacity_reservation,
+                                   ensure_capacity_reservation,
                                    load_sync_run_context, load_sync_lead_page,
                                    load_active_sender_usage, save_lead_mappings, update_campaign_mapping)
 from app.integrations.instantly_client import (BadResponseError, InstantlyError,
@@ -290,6 +291,10 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
     existing_mapping=await get_campaign_mapping_for_run(settings,run_id,pool=pool)
     if not existing_mapping or existing_mapping.get("status")!="completed":
         workspace_capacity=await fetch_workspace_capacity(settings)
+        reservation_ready=await ensure_capacity_reservation(
+            settings,run_id,workspace_capacity["daily_email_capacity"],pool=pool)
+        if not reservation_ready:
+            raise HTTPException(status_code=409,detail="Could not create a shared daily capacity reservation for this run.")
         admitted=await claim_capacity_reservation(settings,run_id,workspace_capacity["daily_email_capacity"],pool=pool)
         if not admitted:
             raise HTTPException(status_code=409,detail="Waiting for shared daily sending capacity. This campaign will continue automatically when capacity is available.")

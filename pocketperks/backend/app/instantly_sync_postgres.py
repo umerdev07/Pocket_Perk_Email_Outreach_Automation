@@ -81,6 +81,38 @@ async def claim_capacity_reservation(pool,run_id,daily_capacity):
             return True
 
 
+async def ensure_capacity_reservation(pool, run_id, daily_capacity):
+    """Create a durable reservation before any run can be admitted to Instantly."""
+    if int(daily_capacity or 0) < 1:
+        return False
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("select pg_advisory_xact_lock(hashtext($1))", "pocketperks-daily-email-capacity")
+            existing = await conn.fetchval(
+                "select exists(select 1 from public.campaign_capacity_reservations where run_id=$1::uuid)", run_id)
+            if existing:
+                return True
+            run = await conn.fetchrow("""select r.id,r.total_leads,
+                    coalesce(r.schedule_start_at,c.start_at,now()) window_start,
+                    coalesce(r.schedule_end_at,c.end_at,coalesce(r.schedule_start_at,c.start_at,now())+interval '2 years') window_end,
+                    greatest(1,coalesce(c.daily_email_limit,100)) daily_limit,
+                    greatest(1,(select count(*) from public.campaign_steps s where s.campaign_id=c.id
+                        and coalesce(s.trigger_type,'scheduled')<>'after_conversation')) step_count
+                from public.campaign_runs r join public.campaigns c on c.id=r.campaign_id
+                where r.id=$1::uuid for update of r""", run_id)
+            if not run:
+                return False
+            if run["window_end"] <= run["window_start"]:
+                return False
+            requested = min(int(run["daily_limit"]), int(run["total_leads"]) * int(run["step_count"]))
+            requested = max(1, min(requested, int(daily_capacity)))
+            await conn.execute("""insert into public.campaign_capacity_reservations
+                (run_id,requested_daily_emails,window_start,window_end,state)
+                values($1::uuid,$2,$3,$4,'queued') on conflict(run_id) do nothing""",
+                run_id, requested, run["window_start"], run["window_end"])
+            return True
+
+
 async def get_capacity_reservation(pool,run_id):
     async with pool.acquire() as conn:
         return await conn.fetchrow("""select state,requested_daily_emails,window_start,window_end,

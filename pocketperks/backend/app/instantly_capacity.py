@@ -43,9 +43,20 @@ def get_workspace_capacity(settings: Settings, accounts: list[dict]) -> dict:
 
     safety_ceiling = int(settings.outreach_daily_email_capacity or 0)
     effective = min(provider_total, safety_ceiling) if safety_ceiling > 0 else provider_total
+    ramp_status_accounts = [
+        account for account in eligible if isinstance(account.get("enable_slow_ramp"), bool)
+    ]
     return {
         "daily_email_capacity": effective,
         "provider_daily_email_capacity": provider_total,
+        # Instantly exposes the configured maximum and the slow-ramp toggle,
+        # but not the current ramp-adjusted daily allowance.
+        "daily_email_capacity_is_configured_maximum": True,
+        "effective_daily_email_capacity": None,
+        "ramp_status_available": len(ramp_status_accounts) == len(eligible),
+        "ramp_enabled_inbox_count": sum(
+            1 for account in ramp_status_accounts if account["enable_slow_ramp"] is True
+        ),
         "capacity_source": "instantly_inboxes" if not safety_ceiling else "instantly_inboxes_with_safety_ceiling",
         "safety_ceiling": safety_ceiling or None,
         "eligible_inbox_count": len(limits),

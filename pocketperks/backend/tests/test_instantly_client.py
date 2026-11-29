@@ -60,13 +60,14 @@ def ok(items=None, cursor=None):
 
 def test_list_accounts_uses_v2_bearer_auth_and_returns_safe_account_fields():
     reset(ok([{"email": "sender@example.test", "status": 1, "warmup_status": 1,
-              "provider_code": 2, "daily_limit": 25, "organization": "private-id",
+              "provider_code": 2, "daily_limit": 25, "enable_slow_ramp": True,
+              "organization": "private-id",
               "status_message": {"response": "private provider details"}}]))
     with patch.object(client.httpx, "AsyncClient", FakeClient):
         result = asyncio.run(client.list_sending_accounts(cfg()))
 
     assert result == [{"email": "sender@example.test", "status": 1, "warmup_status": 1,
-                       "provider_code": 2, "daily_limit": 25}]
+                       "provider_code": 2, "daily_limit": 25, "enable_slow_ramp": True}]
     url, headers, params = FakeClient.calls[0]
     assert url == "https://api.instantly.ai/api/v2/accounts"
     assert headers["Authorization"] == "Bearer test-instantly-key"
