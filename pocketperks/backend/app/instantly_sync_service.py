@@ -72,7 +72,8 @@ def _align_time_to_half_hour(value: str, *, round_up: bool) -> str:
 
 def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]], *,
                            sender_emails: list[str] | None = None,
-                           schedule_timezone_name: str | None = None) -> dict[str, Any]:
+                           schedule_timezone_name: str | None = None,
+                           paced_release: bool = False) -> dict[str, Any]:
     """Build one inactive Instantly sequence using campaign step delays and merge variables."""
     if not isinstance(campaign, dict) or not str(campaign.get("name", "")).strip():
         raise ValueError("Campaign name is required for Instantly sync.")
@@ -191,7 +192,9 @@ def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]]
         "is_evergreen": False,
         "campaign_schedule": {
             "start_date": start.isoformat(),
-            "end_date": end.isoformat(),
+            # A paced run can admit a lead after the original batch start.
+            # A fixed provider stop date could cut off that lead's follow-ups.
+            "end_date": None if paced_release else end.isoformat(),
             "schedules": [{
                 "name": "PocketPerks daily schedule",
                 "timing": {"from": daily_start, "to": daily_end},
@@ -405,7 +408,8 @@ async def _sync_context(settings, run_id, pool, context):
 
     campaign_payload = build_campaign_payload(campaign, campaign["steps"],
                                               sender_emails=sender_emails,
-                                              schedule_timezone_name=schedule_timezone)
+                                              schedule_timezone_name=schedule_timezone,
+                                              paced_release=paced)
     if not provider_campaign_id:
         if mapping.get("status") == "failed" and not retryable_rejected_create:
             raise RuntimeError("Instantly campaign creation needs manual reconciliation before retry.")
@@ -452,9 +456,12 @@ async def _sync_context(settings, run_id, pool, context):
             saved_entry = (saved_schedule.get("schedules") or [{}])[0] if isinstance(saved_schedule, dict) else {}
             expected_timing = expected_entry.get("timing") or {}
             saved_timing = saved_entry.get("timing") or {}
+            saved_end_date = saved_schedule.get("end_date") if isinstance(saved_schedule, dict) else None
+            end_date_matches = (saved_end_date in (None, "") if paced
+                                else saved_end_date == expected_schedule.get("end_date"))
             if (saved_schedule is None
                     or saved_schedule.get("start_date") != expected_schedule.get("start_date")
-                    or saved_schedule.get("end_date") != expected_schedule.get("end_date")
+                    or not end_date_matches
                     or saved_entry.get("timezone") != expected_entry.get("timezone")
                     or saved_timing.get("from") != expected_timing.get("from")
                     or saved_timing.get("to") != expected_timing.get("to")
@@ -775,7 +782,7 @@ async def _sync_context(settings, run_id, pool, context):
         result["launch"] = "held_invalid_schedule"
         return result
     now = datetime.now(UTC)
-    if end_at <= start_at or end_at <= now:
+    if not paced and (end_at <= start_at or end_at <= now):
         await update_campaign_mapping(settings, mapping["id"], {
             "status": "failed", "error_detail": "Campaign sending window has ended or is invalid.",
         },pool=pool)

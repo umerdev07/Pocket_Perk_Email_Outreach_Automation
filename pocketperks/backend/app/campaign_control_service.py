@@ -105,6 +105,7 @@ async def resume_campaigns(settings, pool, *, campaign_id=None, run_id=None):
     for mapping in mappings:
         async with campaign_control_lock(pool, str(mapping["id"])) as conn:
             current = await conn.fetchrow("""select m.status,m.instantly_campaign_id,
+                    r.paced_release,
                     coalesce(r.schedule_start_at,c.start_at) start_at,
                     coalesce(r.schedule_end_at,c.end_at) end_at
                 from public.instantly_campaign_mappings m
@@ -114,7 +115,7 @@ async def resume_campaigns(settings, pool, *, campaign_id=None, run_id=None):
             if not current or current["status"] != "paused":
                 continue
             end_at = current["end_at"]
-            if end_at is not None and end_at.astimezone(UTC) <= now:
+            if not current["paced_release"] and end_at is not None and end_at.astimezone(UTC) <= now:
                 failures.append("expired")
                 continue
             start_at = current["start_at"]

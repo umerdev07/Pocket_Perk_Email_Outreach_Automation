@@ -52,8 +52,9 @@ async def check_database_queue():
                          verification_tool="test",quality_flags="") for _ in range(30)]
             batch = await persist_import(pool,"test.csv",rows,dict(imported=30,duplicate=0,invalid=0,rejected=0))
             run = await pool.fetchval("""update campaign_runs set status='completed',
-                schedule_start_at=$2,schedule_end_at=$3 where batch_id=$1 returning id""",
-                batch,now-timedelta(days=2),now+timedelta(days=45))
+                schedule_start_at=$2,schedule_end_at=$3,paced_release=true
+                where batch_id=$1 returning id""",
+                batch,now-timedelta(days=2),now+timedelta(hours=1))
             await create_campaign_mapping(pool,run,[sender])
             await pool.execute("""insert into personalized_emails(run_id,lead_id,campaign_id,step_id,
                 subject,body,status) select r.id,l.id,r.campaign_id,s.id,'Test','Test','queued'
@@ -71,6 +72,8 @@ async def check_database_queue():
         again = await asyncio.gather(*(claim(j,now) for j in jobs))
         assert results == again
         await asyncio.gather(*(claim(j,now+timedelta(days=1)) for j in jobs))
+        # Leads retained by the queue still join their original campaigns
+        # after the old fixed run end would have passed.
         assert await pool.fetchval("select count(*) from lead_release_queue where release_day=$1",
                                    (now+timedelta(days=1)).date()) == 20
         for j in jobs:
@@ -105,8 +108,8 @@ async def check_database_queue():
             }.items():
                 stack.enter_context(patch.object(service,name,mocked))
             # Return to the Friday snapshot before exercising worker-level retry.
-            await pool.execute("update lead_release_queue set release_day=null where release_day=$1",
-                               (now+timedelta(days=3)).date())
+            await pool.execute("update lead_release_queue set release_day=null where release_day>$1",
+                               now.date())
             for job in jobs:
                 await sync_completed_run(settings,str(job[0]),pool=pool)
             assert len(posted) == len(set(posted)) == 20

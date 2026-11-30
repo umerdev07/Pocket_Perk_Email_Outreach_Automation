@@ -86,6 +86,25 @@ def test_pakistan_test_timezone_sets_provider_timezone_and_local_dates():
     assert schedule["schedules"][0]["timing"] == {"from": "09:00", "to": "23:30"}
 
 
+def test_paced_campaign_keeps_daily_window_without_a_stop_date():
+    campaign = {
+        "name": "Paced local business run",
+        "start_at": "2026-11-30T04:00:00+00:00",
+        "end_at": "2026-12-09T18:30:00+00:00",
+        "timezone": "Asia/Karachi",
+        "daily_send_start": "09:00",
+        "daily_send_end": "23:30",
+    }
+
+    payload = build_campaign_payload(campaign, [approved_step(1)], paced_release=True)
+
+    assert payload["campaign_schedule"]["start_date"] == "2026-11-30"
+    assert payload["campaign_schedule"]["end_date"] is None
+    assert payload["campaign_schedule"]["schedules"][0]["timing"] == {
+        "from": "09:00", "to": "23:30"
+    }
+
+
 def test_daily_window_times_align_to_half_hour_without_expanding_window():
     campaign = {
         "name": "Half-hour picker test",

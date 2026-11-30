@@ -50,7 +50,7 @@ async def reconcile_completed_campaigns(settings: Settings, pool=None) -> int:
             try:
                 provider_campaign = await get_campaign(str(campaign_id), settings)
                 waiting = await pool.fetchval("""select exists(select 1 from public.lead_release_queue
-                    q where q.run_id=$1::uuid and q.release_day is null
+                    q where q.run_id=$1::uuid
                     and not exists(select 1 from public.instantly_lead_mappings lm
                       where lm.campaign_mapping_id=$2::uuid and lm.lead_id=q.lead_id
                       and lm.status in ('skipped','failed','synced')))""", mapping["run_id"], mapping["id"])
@@ -137,6 +137,9 @@ async def pause_campaigns_past_end_time(settings: Settings, pool=None) -> int:
     mappings = await load_active_campaign_windows(settings,pool=pool)
     paused = 0
     for mapping in mappings:
+        if mapping.get("paced_release"):
+            # Paced runs close after their queue and lead sequences finish.
+            continue
         try:
             end_at = datetime.fromisoformat(str(mapping["end_at"]).replace("Z", "+00:00"))
             if end_at.tzinfo is None:
@@ -173,6 +176,7 @@ async def activate_scheduled_campaigns(settings: Settings, pool=None) -> int:
         # from a stale scheduler snapshot.
         async with campaign_control_lock(pool, str(mapping["id"])) as conn:
             current = await conn.fetchrow("""select m.status,m.instantly_campaign_id,m.sender_account_emails,
+                    r.paced_release,
                     coalesce(r.schedule_start_at,c.start_at) start_at,
                     coalesce(r.schedule_end_at,c.end_at) end_at
                 from public.instantly_campaign_mappings m
@@ -184,14 +188,14 @@ async def activate_scheduled_campaigns(settings: Settings, pool=None) -> int:
             try:
                 start_at = current["start_at"]
                 end_at = current["end_at"]
-                if start_at.tzinfo is None or end_at.tzinfo is None:
+                if start_at.tzinfo is None or (not current["paced_release"] and end_at.tzinfo is None):
                     raise ValueError("missing timezone")
             except (AttributeError, TypeError, ValueError):
                 logger.error("Scheduled Instantly campaign has invalid timestamps (mapping_id=%s).", mapping.get("id"))
                 continue
             if not current["sender_account_emails"]:
                 continue
-            if end_at.astimezone(UTC) <= now:
+            if not current["paced_release"] and end_at.astimezone(UTC) <= now:
                 await conn.execute("""update public.instantly_campaign_mappings
                     set status='failed',error_detail='Campaign window ended before its scheduled activation.',updated_at=now()
                     where id=$1::uuid""", str(mapping["id"]))

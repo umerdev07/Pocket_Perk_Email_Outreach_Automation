@@ -42,7 +42,9 @@ async def reserve(pool, run_id, candidates, senders, capacity, campaign, target,
         booked = await conn.fetch("""select lead_id from public.lead_release_queue where run_id=$1::uuid
             and lead_id=any($2::uuid[]) and release_day is not null""", run_id, candidates)
         existing = {str(row["lead_id"]) for row in booked}
-        if now < campaign["start_at"] or now >= campaign["end_at"] or not candidates:
+        if (now < campaign["start_at"] or
+                (not campaign.get("paced_release") and now >= campaign["end_at"]) or
+                not candidates):
             return set()
         allowed = campaign["sending_days"] or [0,1,2,3,4,5,6]
         if (now.weekday() + 1) % 7 not in allowed or now.time() >= campaign["daily_send_end"]:
@@ -107,7 +109,9 @@ async def reserve(pool, run_id, candidates, senders, capacity, campaign, target,
             join public.campaign_runs r on r.id=q.run_id
             join public.instantly_campaign_mappings m on m.run_id=q.run_id
             where q.release_day is null and m.status not in ('paused','completed','failed')
-            and m.provider_deleted_at is null and $5::timestamptz between r.schedule_start_at and r.schedule_end_at
+            and m.provider_deleted_at is null
+            and ((r.paced_release and $5::timestamptz >= r.schedule_start_at)
+              or (not r.paced_release and $5::timestamptz between r.schedule_start_at and r.schedule_end_at))
             and (q.run_id=$1::uuid or not exists(select 1 from public.instantly_lead_mappings lm
                 where lm.campaign_mapping_id=m.id and lm.lead_id=q.lead_id and lm.status in ('pending','failed','skipped','synced')))
             and (q.run_id<>$1::uuid or q.lead_id=any($2::uuid[]))

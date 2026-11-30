@@ -178,6 +178,7 @@ async def load_sync_run_context(pool,run_id):
     if run["status"]!="completed":raise HTTPException(status_code=409,detail="Personalization must finish before Instantly sync.")
     if not campaign:raise HTTPException(status_code=404,detail="Campaign not found.")
     c=dict(campaign); r=dict(run)
+    c["paced_release"] = bool(r["paced_release"])
     r["category_labels"]=[row["category"] for row in categories]
     r["category_count"]=int(category_count or 0)
     if c["status"]!="approved":raise HTTPException(status_code=409,detail="Campaign must remain approved before Instantly sync.")
@@ -230,7 +231,8 @@ async def load_sync_lead_page(pool,run_id,batch_id,*,offset,limit):
 
 async def load_active_campaign_windows(pool,*,limit=100):
     async with pool.acquire() as conn:
-        rows=await conn.fetch("""select m.id,m.run_id,m.instantly_campaign_id,m.status,coalesce(r.schedule_end_at,c.end_at) end_at,
+        rows=await conn.fetch("""select m.id,m.run_id,m.instantly_campaign_id,m.status,r.paced_release,
+              coalesce(r.schedule_end_at,c.end_at) end_at,
               (select count(*) from public.personalized_emails pe
                  join public.instantly_lead_mappings lm on lm.campaign_mapping_id=m.id
                    and lm.lead_id=pe.lead_id and lm.status='synced'
