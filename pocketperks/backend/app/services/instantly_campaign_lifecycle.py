@@ -49,6 +49,17 @@ async def reconcile_completed_campaigns(settings: Settings, pool=None) -> int:
         async with semaphore:
             try:
                 provider_campaign = await get_campaign(str(campaign_id), settings)
+                waiting = await pool.fetchval("""select exists(select 1 from public.lead_release_queue
+                    q where q.run_id=$1::uuid and q.release_day is null
+                    and not exists(select 1 from public.instantly_lead_mappings lm
+                      where lm.campaign_mapping_id=$2::uuid and lm.lead_id=q.lead_id
+                      and lm.status in ('skipped','failed','synced')))""", mapping["run_id"], mapping["id"])
+                if waiting:
+                    if provider_campaign and provider_campaign.get("status") in (3, "3", "completed"):
+                        await update_campaign_mapping(settings, str(mapping["id"]), {
+                            "status": "leads_synced", "error_detail": None,
+                        }, pool=pool)
+                    return 0
                 if provider_campaign and provider_campaign.get("status") in (3, "3"):
                     await update_campaign_mapping(settings, str(mapping["id"]), {
                         "status": "completed", "error_detail": None,

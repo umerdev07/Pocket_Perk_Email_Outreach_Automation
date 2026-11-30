@@ -84,12 +84,14 @@ async def _queue_automatic_personalization(connection, batch_id: str) -> list[di
     if estimate is None or estimate.get("too_long"):
         raise RuntimeError("Could not calculate a valid campaign start and end window for the imported lead batch.")
     schedule_start = datetime.fromisoformat(estimate["recommended_start_at"].replace("Z", "+00:00"))
-    schedule_end = datetime.fromisoformat(estimate["recommended_end_at"].replace("Z", "+00:00"))
+    # The last queued lead may enter weeks after the first. Keep the allowed
+    # template horizon; the lifecycle worker closes exhausted campaigns early.
+    schedule_end = campaign["end_at"]
     row = await connection.fetchrow(
         """insert into public.campaign_runs
              (campaign_id,batch_id,status,total_leads,draft_only,lead_category,template_category,
-              schedule_start_at,schedule_end_at)
-           values($1::uuid,$2::uuid,'running',$3,true,$4,$5,$6::timestamptz,$7::timestamptz)
+              schedule_start_at,schedule_end_at,paced_release)
+           values($1::uuid,$2::uuid,'running',$3,true,$4,$5,$6::timestamptz,$7::timestamptz,true)
            returning id,status,total_leads""",
         template_id, batch_id, len(lead_ids), "All categories", GENERIC_TEMPLATE_CATEGORY,
         schedule_start, schedule_end)
@@ -162,12 +164,13 @@ async def get_sheet_import_status(pool, source_run_id: str) -> dict:
         return {"source_run_id": source_run_id, "status": "not_found", "batches": []}
     batch_ids = [str(row["id"]) for row in batches]
     leads = await pool.fetch("""select b.id batch_id,l.id lead_id,l.email,l.business_name,l.business_category,
-        r.id run_id,r.status run_status,coalesce(res.state,'') capacity_status,
+        r.id run_id,r.status run_status,case when q.lead_id is not null and q.release_day is null then 'queued' else coalesce(res.state,'') end capacity_status,
         lm.status lead_sync_status,lm.error_detail lead_sync_reason,cm.status campaign_sync_status,
         cm.error_detail campaign_sync_reason
         from public.lead_batches b join public.leads l on l.batch_id=b.id
         left join lateral (select r.* from public.campaign_runs r where r.batch_id=b.id
             order by r.created_at desc,r.id desc limit 1) r on true
+        left join public.lead_release_queue q on q.run_id=r.id and q.lead_id=l.id
         left join public.campaign_capacity_reservations res on res.run_id=r.id
         left join public.instantly_campaign_mappings cm on cm.run_id=r.id
         left join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id and lm.lead_id=l.id

@@ -47,11 +47,10 @@ async def ensure_template_campaign(connection, template_category: str, category_
         await connection.execute(
             "update public.campaigns set daily_send_end='23:30' "
             "where id=$1::uuid and daily_send_end='23:59'", existing)
-        await connection.execute(
-            "update public.campaigns set sending_days=array( "
-            "select distinct day from unnest(sending_days || array[0,6]::smallint[]) as days(day) "
-            "order by day) where id=$1::uuid and not (sending_days @> array[0,6]::smallint[])", existing)
         if template_category == GENERIC_TEMPLATE_CATEGORY:
+            await connection.execute(
+                "update public.campaigns set sending_days=array[0,1,2,3,4,5,6]::smallint[] "
+                "where id=$1::uuid", existing)
             # Email 2 follows after three days; emails 3–7 follow daily.
             # Keep stored delays aligned with the shared template on startup.
             await connection.execute(

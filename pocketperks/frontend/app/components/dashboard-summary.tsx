@@ -61,6 +61,7 @@ type Summary = {
   capacity_source?: string;
   reserved_daily_emails: number;
   remaining_daily_emails: number;
+  waiting_capacity_leads?: number;
   queued_capacity_runs: number;
   upcoming_estimated_daily_emails: number;
   upcoming_campaign_daily_caps: number;
@@ -203,7 +204,8 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
     { label: "Active sending campaigns", value: summary.instantly_active_campaigns, hint: `${summary.instantly_completed_campaigns} completed · ${Math.max(0, summary.instantly_campaigns - summary.instantly_active_campaigns - summary.instantly_completed_campaigns)} other provider records may be drafts, scheduled, paused or need attention${summary.instantly_auto_launch_enabled ? " · automatic start on" : " · automatic start is off"}`, tone: "violet" },
     { label: "Configured daily sending maximum", value: summary.capacity_sync_available === false ? "Unavailable" : `${summary.daily_email_capacity}/day`, hint: summary.capacity_sync_available === false ? "Could not refresh Instantly inbox limits. Try Refresh again." : `Maximum across ${summary.eligible_inbox_count ?? "connected"} active inboxes · ${summary.reserved_daily_emails} reserved against this maximum. ${summary.ramp_status_available ? `Instantly Slow Ramp is on for ${summary.ramp_enabled_inbox_count ?? 0}/${summary.eligible_inbox_count ?? 0} inboxes` : "Instantly Slow Ramp status is unavailable"}; current ramp-adjusted capacity is not reported by Instantly.`, tone: "blue" },
     { label: "Upcoming campaign plans", value: summary.upcoming_capacity_runs.length, hint: summary.upcoming_capacity_runs.length ? `Estimated ${summary.upcoming_estimated_daily_emails}/day · campaign caps total ${summary.upcoming_campaign_daily_caps}/day` : "No future campaigns in the capacity queue", tone: "violet" },
-    { label: "Waiting for sending capacity", value: summary.queued_capacity_runs, hint: "Campaigns will sync automatically as capacity opens", tone: "amber" },
+    { label: "Leads waiting for capacity", value: summary.waiting_capacity_leads ?? 0, hint: "Verified leads waiting for a sending slot", tone: "amber" },
+    { label: "Campaign runs waiting for capacity", value: summary.queued_capacity_runs, hint: "Campaigns will sync automatically as capacity opens", tone: "amber" },
     { label: "Lead entries synced to Instantly", value: summary.instantly_leads_synced, hint: "Available for scheduled campaign sending", tone: "green" },
     { label: "Lead replies", value: summary.total_replies, hint: `${summary.unread_replies} unread in PocketPerks`, tone: "amber" },
   ] : [];
@@ -248,7 +250,7 @@ export default function DashboardSummary({ apiBase, refreshKey, role, onNavigate
     bounced: "Bounced",
     cancelled: "Stopped · bounced",
     stopped_reply: "Stopped · reply received",
-    not_added: "Email tasks not added",
+    waiting_capacity: "Waiting for capacity", not_added: "Email tasks not added",
   }[value] || value.replace(/_/g, " ").replace(/^./, letter => letter.toUpperCase()));
   const runStatusLabel = (run: { status: string; sync_status: string }) => {
     if (run.sync_status === "failed") return "Sync needs attention";

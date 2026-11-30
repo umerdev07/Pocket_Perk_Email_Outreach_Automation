@@ -11,7 +11,7 @@ async def get_dashboard_run_detail(pool, run_id: str) -> dict:
                 case when m.provider_deleted_at is not null then 'deleted' else coalesce(m.status,'not_started') end sync_status,
                 case when m.provider_deleted_at is not null then 'This campaign was deleted from Instantly.' else m.error_detail end sync_error,
                 count(pe.id) filter(where pe.status='queued' and lm.status='synced' and m.provider_deleted_at is null) queued_emails,
-                count(pe.id) filter(where pe.status='queued' and coalesce(lm.status,'')<>'synced' and m.provider_deleted_at is null) not_added_emails,
+                count(pe.id) filter(where pe.status='queued' and coalesce(lm.status,'')<>'synced' and m.provider_deleted_at is null and (lm.status is not null or not exists(select 1 from public.lead_release_queue q where q.run_id=pe.run_id and q.lead_id=pe.lead_id and q.release_day is null))) not_added_emails,
                 count(pe.id) filter(where pe.status in ('sent','sent_test')) sent_emails,
                 count(pe.id) filter(where pe.status='failed') failed_emails,
                 count(pe.id) filter(where pe.status='pending_review') pending_review_emails,
@@ -54,7 +54,7 @@ async def get_dashboard_run_detail(pool, run_id: str) -> dict:
                     lm.error_detail like 'Instantly skipped this lead because it already exists in the workspace%'))::int already_in_instantly_leads,
                 count(pe.id)::int email_tasks,
                 count(pe.id) filter(where pe.status='queued' and lm.status='synced' and m.provider_deleted_at is null)::int waiting_emails,
-                count(pe.id) filter(where pe.status='queued' and coalesce(lm.status,'')<>'synced' and m.provider_deleted_at is null)::int not_added_emails,
+                count(pe.id) filter(where pe.status='queued' and coalesce(lm.status,'')<>'synced' and m.provider_deleted_at is null and (lm.status is not null or not exists(select 1 from public.lead_release_queue q where q.run_id=pe.run_id and q.lead_id=pe.lead_id and q.release_day is null)))::int not_added_emails,
                 count(pe.id) filter(where pe.status in ('sent','sent_test'))::int sent_emails
             from public.personalized_emails pe
             join public.leads l on l.id=pe.lead_id
@@ -120,7 +120,7 @@ async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dic
             (select count(*) from public.instantly_campaign_mappings where status='active' and provider_deleted_at is null) instantly_active_campaigns,
             (select count(*) from public.instantly_campaign_mappings where status='completed' and provider_deleted_at is null) instantly_completed_campaigns,
             (select count(*) from public.personalized_emails where status='queued' and exists(select 1 from public.instantly_campaign_mappings cm join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id and lm.lead_id=personalized_emails.lead_id and lm.status='synced' where cm.run_id=personalized_emails.run_id and cm.provider_deleted_at is null)) queued_not_sent,
-            (select count(*) from public.personalized_emails pe where pe.status='queued'
+            (select count(*) from public.personalized_emails pe where pe.status='queued' and not exists(select 1 from public.lead_release_queue q where q.run_id=pe.run_id and q.lead_id=pe.lead_id and q.release_day is null)
                 and not exists(select 1 from public.instantly_campaign_mappings cm where cm.run_id=pe.run_id and cm.provider_deleted_at is not null)
                 and not exists(select 1 from public.instantly_campaign_mappings cm join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id and lm.lead_id=pe.lead_id and lm.status='synced' where cm.run_id=pe.run_id and cm.provider_deleted_at is null)) not_added_emails""")
         activity=await conn.fetch("""with days as(select generate_series(current_date-($1::int-1),current_date,'1 day')::date d),
@@ -128,7 +128,7 @@ async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dic
             r as(select received_at::date d,count(*) n from public.replies where received_at>=now()-make_interval(days=>$1) group by 1),
             e as(select coalesce(sent_at,created_at)::date d,count(*) filter(where status in('sent','sent_test')) sent,
                 count(*) filter(where status='queued' and exists(select 1 from public.instantly_campaign_mappings cm join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id and lm.lead_id=pe.lead_id and lm.status='synced' where cm.run_id=pe.run_id and cm.provider_deleted_at is null)) queued,
-                count(*) filter(where status='queued'
+                count(*) filter(where status='queued' and not exists(select 1 from public.lead_release_queue q where q.run_id=pe.run_id and q.lead_id=pe.lead_id and q.release_day is null)
                   and not exists(select 1 from public.instantly_campaign_mappings cm where cm.run_id=pe.run_id and cm.provider_deleted_at is not null)
                   and not exists(select 1 from public.instantly_campaign_mappings cm join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id and lm.lead_id=pe.lead_id and lm.status='synced' where cm.run_id=pe.run_id and cm.provider_deleted_at is null)) not_added
                 from public.personalized_emails pe where coalesce(sent_at,created_at)>=now()-make_interval(days=>$1) group by 1),
@@ -140,6 +140,7 @@ async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dic
         email_status=await conn.fetch("""select case
                 when pe.status='cancelled' and lower(coalesce(pe.send_error,'')) like 'stopped after recipient reply%'
                     then 'stopped_reply'
+                when pe.status='queued' and not not exists(select 1 from public.lead_release_queue q where q.run_id=pe.run_id and q.lead_id=pe.lead_id and q.release_day is null) then 'waiting_capacity'
                 when pe.status='queued' and not exists(select 1 from public.instantly_campaign_mappings cm
                     join public.instantly_lead_mappings lm on lm.campaign_mapping_id=cm.id
                         and lm.lead_id=pe.lead_id and lm.status='synced'
@@ -172,6 +173,11 @@ async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dic
         "delivery_totals":{"queued":counts["queued_not_sent"],"not_added":counts["not_added_emails"]}}
     latest=None
     if latest_row: latest=await get_dashboard_run_detail(pool,str(latest_row["id"]))
+    waiting_leads = await pool.fetchval("""select count(*) from public.lead_release_queue q
+        join public.instantly_campaign_mappings m on m.run_id=q.run_id
+        left join public.instantly_lead_mappings lm on lm.campaign_mapping_id=m.id and lm.lead_id=q.lead_id
+        where q.release_day is null and m.provider_deleted_at is null
+          and m.status <> 'completed' and lm.id is null""")
     capacity=await load_active_sender_usage(pool)
     now=datetime.now(UTC)
     capacity_runs={item["run_id"]:item for campaigns in capacity["by_sender"].values()
@@ -196,6 +202,7 @@ async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dic
         "daily_email_capacity":settings.outreach_daily_email_capacity,
         "reserved_daily_emails":reserved_capacity,
         "remaining_daily_emails":max(0,settings.outreach_daily_email_capacity-reserved_capacity),
+        "waiting_capacity_leads":waiting_leads,
         "queued_capacity_runs":capacity["queued_capacity_runs"],
         "upcoming_capacity_runs":[{"campaign_name":item["campaign_name"],
             "start_at":item["start_at"].isoformat(),"timezone":item.get("timezone") or "Asia/Karachi",

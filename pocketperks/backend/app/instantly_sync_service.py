@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.config import Settings, get_settings
+from app.lead_release import reserve
 from app.instantly_capacity import fetch_workspace_capacity
 from app.lead_eligibility import lead_eligibility_reason
 from app.instantly_sync_db import (create_campaign_mapping, get_lead_mapping_statuses,
@@ -268,6 +269,21 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
     another write; an unavailable read leaves only that bounded chunk unknown.
     """
     context = await load_sync_run_context(settings, run_id,pool=pool)
+    if pool is None or not context["run"].get("paced_release"):
+        return await _sync_context(settings, run_id, pool, context)
+    # The worker and reconciliation pass may see the same run concurrently.
+    async with pool.acquire() as conn:
+        key = "lead-release-run:" + str(run_id)
+        locked = await conn.fetchval("select pg_try_advisory_lock(hashtextextended($1,0))", key)
+        if not locked:
+            raise HTTPException(status_code=409, detail="This campaign sync is already running.")
+        try:
+            return await _sync_context(settings, run_id, pool, context)
+        finally:
+            await conn.fetchval("select pg_advisory_unlock(hashtextextended($1,0))", key)
+
+
+async def _sync_context(settings, run_id, pool, context):
     run, campaign = context["run"], context["campaign"]
     sender_emails = list(dict.fromkeys(email.strip().lower()
                                       for email in run.get("sender_account_emails", [])
@@ -281,6 +297,8 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
                  and str(account.get("email", "")).strip()]
         lead_count = int(run.get("total_leads") or 0)
         desired_count = 1 if lead_count <= 20 else 2 if lead_count <= 40 else 3 if lead_count <= 60 else 4 if lead_count < 80 else 5
+        if run.get("paced_release") and lead_count >= 80:
+            desired_count = len(ready)
         sender_usage = await load_active_sender_usage(settings,pool=pool)
         ready = _rank_sending_accounts(ready, sender_usage)
         sender_emails = [str(account["email"]).strip().lower() for account in ready[:min(desired_count, len(ready))]]
@@ -289,7 +307,12 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
     if not sender_emails:
         raise RuntimeError("No sending inbox was selected before this run; no Instantly campaign was created.")
     existing_mapping=await get_campaign_mapping_for_run(settings,run_id,pool=pool)
-    if not existing_mapping or existing_mapping.get("status")!="completed":
+    paced = bool(run.get("paced_release"))
+    if paced and existing_mapping and existing_mapping.get("status") == "paused":
+        raise HTTPException(status_code=409, detail="Campaign paused.")
+    if paced:
+        workspace_capacity = await fetch_workspace_capacity(settings)
+    elif not existing_mapping or existing_mapping.get("status")!="completed":
         workspace_capacity=await fetch_workspace_capacity(settings)
         reservation_ready=await ensure_capacity_reservation(
             settings,run_id,workspace_capacity["daily_email_capacity"],pool=pool)
@@ -337,6 +360,8 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
     scheduled_at = run.get("schedule_start_at")
     schedule_timezone = str(getattr(settings, "instantly_schedule_timezone", LEGACY_SCHEDULE_TIMEZONE)
                             or campaign.get("timezone") or LEGACY_SCHEDULE_TIMEZONE)
+    if paced:
+        schedule_timezone = "Europe/Isle_of_Man"
     if scheduled_at:
         local_start = scheduled_at.astimezone(ZoneInfo(schedule_timezone))
         category_labels = [" ".join(str(label).split()) for label in run.get("category_labels", [])
@@ -423,6 +448,7 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
     counts = {"synced": 0, "skipped": 0, "failed": 0, "unknown": 0}
     provider_skip_totals = {"duplicates": 0, "already_in_campaign": 0,
                             "invalid": 0, "blocked": 0, "skipped": 0, "skipped_count": 0}
+    waiting_capacity = 0
     held_for_review = 0
     offset, page_size, provider_batch_size = 0, 500, 100
     automatic_steps = [step for step in campaign["steps"] if step.get("trigger_type", "scheduled") != "after_conversation"]
@@ -496,6 +522,15 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
             await save_lead_mappings(settings, mapping["id"], suppressed_mapping_rows,pool=pool)
         if held_mapping_rows:
             await save_lead_mappings(settings, mapping["id"], held_mapping_rows,pool=pool)
+        if paced and candidates:
+            allowed = await reserve(pool, run_id, [r["lead_id"] for r in mapping_rows],
+                                    sender_emails, workspace_capacity, campaign,
+                                    settings.outreach_new_leads_per_day)
+            selected = [(payload, row) for payload, row in zip(candidates, mapping_rows)
+                        if row["lead_id"] in allowed]
+            waiting_capacity += len(candidates) - len(selected)
+            candidates = [payload for payload, _ in selected]
+            mapping_rows = [row for _, row in selected]
         if candidates:
             await save_lead_mappings(settings, mapping["id"], mapping_rows,pool=pool)
             await update_campaign_mapping(settings, mapping["id"], {
@@ -620,8 +655,7 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
                               and not provider_duplicates and not result.get("invalid")
                               and not result.get("blocked")):
                             skipped_detail = (
-                                "Instantly skipped this lead because it already exists in the workspace "
-                                "or another campaign (workspace/campaign duplicate protection)."
+                                "Instantly reported a skip without specifying the reason for this email."
                             )
                         elif missing_count == 1 and int(result.get("invalid") or 0) == 1:
                             skipped_detail = "Instantly rejected this lead because its email address is invalid."
@@ -663,6 +697,9 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
         if len(leads) < page_size:
             break
 
+    if waiting_capacity and not any(counts.values()):
+        return {"run_id": run_id, **counts, "waiting_capacity": waiting_capacity,
+                "launch": "waiting_capacity"}
     unresolved = counts["unknown"] + counts["failed"]
     # Risk-held leads must not block eligible LOW-risk leads from launching.
     # If no lead is eligible yet, keep the provider campaign awaiting review.
@@ -674,7 +711,7 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
                          if unresolved else "Waiting for personalized email review before lead sync."
                          if waiting_for_review else None),
     },pool=pool)
-    result: dict[str, Any] = {"run_id": run_id, "instantly_campaign_id": provider_campaign_id, **counts}
+    result: dict[str, Any] = {"run_id": run_id, "instantly_campaign_id": provider_campaign_id, **counts, "waiting_capacity": waiting_capacity}
     if unresolved:
         result["launch"] = "held_for_reconciliation"
         return result
@@ -683,6 +720,9 @@ async def sync_completed_run(settings: Settings, run_id: str, pool=None) -> dict
         return result
     if provider_campaign_was_active:
         result["launch"] = "already_active"
+        return result
+    if waiting_capacity and counts["synced"] < 1:
+        result["launch"] = "waiting_capacity"
         return result
     if counts["synced"] < 1:
         duplicate_skips = max(provider_skip_totals["duplicates"],

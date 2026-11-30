@@ -163,7 +163,7 @@ async def get_lead_mapping_statuses(pool,mapping_id,lead_ids):
 async def load_sync_run_context(pool,run_id):
     async with pool.acquire() as conn:
         run=await conn.fetchrow("""select r.id,r.campaign_id,r.batch_id,r.status,r.sender_account_emails,
-                   r.schedule_start_at,r.schedule_end_at,r.draft_only,r.total_leads,r.lead_category
+                   r.schedule_start_at,r.schedule_end_at,r.draft_only,r.paced_release,r.total_leads,r.lead_category
             from public.campaign_runs r where r.id=$1::uuid""",run_id)
         if not run:raise HTTPException(status_code=404,detail="Campaign run not found.")
         categories=await conn.fetch("""select distinct nullif(btrim(business_category),'') category
@@ -202,8 +202,8 @@ async def load_sync_run_context(pool,run_id):
                      join public.campaign_steps s on s.id=pe.step_id
                      where pe.run_id=$2::uuid and pe.lead_id=l.id
                        and s.trigger_type<>'after_conversation'
-                       and pe.status in ('generated','pending_review','queued','approved'))=$3""",
-                r["batch_id"],r["id"],len([s for s in normalized if s["trigger_type"]!="after_conversation"]))
+                       and ($4::boolean or pe.status in ('generated','pending_review','queued','approved')))=$3""",
+                r["batch_id"],r["id"],len([s for s in normalized if s["trigger_type"]!="after_conversation"]),r["paced_release"])
         if int(ready or 0)!=int(r["total_leads"] or 0):
             raise HTTPException(status_code=409,detail="Waiting until every lead in this category run has all seven personalized emails ready.")
     if not r["sender_account_emails"] and not r.get("draft_only"):
@@ -217,7 +217,7 @@ async def load_sync_lead_page(pool,run_id,batch_id,*,offset,limit):
         leads=await conn.fetch("""select l.id,l.business_name,l.first_name,l.email,l.phone,l.website,l.business_category,l.city,l.verification_result,l.quality_flags
             from public.leads l where l.batch_id=$1::uuid
               and exists(select 1 from public.personalized_emails pe where pe.run_id=$4::uuid and pe.lead_id=l.id)
-            order by l.id limit $2 offset $3""",batch_id,limit,offset,run_id)
+            order by l.created_at,l.id limit $2 offset $3""",batch_id,limit,offset,run_id)
         result=[]
         for lead in leads:
             emails=await conn.fetch("""select pe.id,pe.lead_id,pe.step_id,pe.subject,pe.body,pe.status,pe.risk_level,s.step_number,s.trigger_type
@@ -291,7 +291,15 @@ async def load_active_runs_with_pending_leads(pool,*,limit=100,auto_launch=False
             order by m.run_id limit $2""",states,limit)
         # Only recovery rows with pending/unknown leads; the scheduler state is
         # included when live auto-launch is enabled.
-        found=[]
+        # A retained waiting lead must survive worker restarts and exhausted
+        # transient-error retries even when the original queue message is gone.
+        waiting = await conn.fetch("""select q.run_id from public.lead_release_queue q
+            join public.instantly_campaign_mappings m on m.run_id=q.run_id
+            left join public.instantly_lead_mappings lm on lm.campaign_mapping_id=m.id and lm.lead_id=q.lead_id
+            where q.release_day is null and lm.id is null and m.provider_deleted_at is null
+              and m.status in ('draft_created','active','leads_synced','scheduled','syncing_leads')
+            group by q.run_id order by min(q.queue_order) limit $1""", limit)
+        found=[str(record["run_id"]) for record in waiting]
         for row in rows:
             mapping=await conn.fetchrow("select status,error_detail from public.instantly_campaign_mappings where run_id=$1",row["run_id"])
             state=mapping["status"]
@@ -313,4 +321,4 @@ async def load_active_runs_with_pending_leads(pool,*,limit=100,auto_launch=False
                 mapping["error_detail"]=="Instantly schedule was not confirmed; retrying the same campaign before lead sync.")
             if pending or state=="leads_synced" or recoverable_launch_error or retryable_campaign_rejection or retryable_schedule_failure:
                 found.append(str(row["run_id"]))
-    return found
+    return list(dict.fromkeys(found))

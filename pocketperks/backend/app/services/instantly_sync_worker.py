@@ -41,6 +41,9 @@ async def _consume(settings: Settings, job: dict, pool=None) -> None:
     lease_task = asyncio.create_task(_keep_lease(settings, message_id,pool=pool))
     try:
         result = await sync_completed_run(settings, run_id,pool=pool)
+        if result.get("waiting_capacity"):
+            await extend_instantly_sync_job(settings, message_id, visibility_seconds=300, pool=pool)
+            return
         deferred_until = result.get("launch_deferred_until")
         if isinstance(deferred_until, str):
             launch_at = datetime.fromisoformat(deferred_until.replace("Z", "+00:00"))

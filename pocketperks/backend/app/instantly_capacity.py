@@ -60,6 +60,8 @@ def get_workspace_capacity(settings: Settings, accounts: list[dict]) -> dict:
         "capacity_source": "instantly_inboxes" if not safety_ceiling else "instantly_inboxes_with_safety_ceiling",
         "safety_ceiling": safety_ceiling or None,
         "eligible_inbox_count": len(limits),
+        "ramping_inboxes": [str(a["email"]).strip().lower() for a in eligible
+                            if a.get("email") and a.get("enable_slow_ramp") is not False],
         "inbox_daily_limits": [{"email": email, "daily_limit": limit} for email, limit in limits],
     }
 
