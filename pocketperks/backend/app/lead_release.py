@@ -1,4 +1,4 @@
-"""Reserve first touches and forecast the remaining sequence in UK sending days."""
+"""Reserve first touches and forecast the remaining sequence in Pakistan sending days."""
 from collections import Counter
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -92,19 +92,8 @@ async def reserve(pool, run_id, candidates, senders, capacity, campaign, target,
             )
         """, today)
         inbox_limits = {a["email"]: a["daily_limit"] for a in capacity["inbox_daily_limits"]}
-        ramping = capacity.get("ramping_inboxes", [])
-        # Instantly omits its effective ramp limit. Use a local conservative
-        # budget of two additional sends per observed working day, bounded by
-        # the configured inbox limit and the operator's workspace ceiling.
-        await conn.execute("delete from public.release_inbox_budget where not(email=any($1::text[]))",ramping)
-        for address in ramping:
-            days = await conn.fetchval("""insert into public.release_inbox_budget as b
-                (email,last_seen,observed_days) values($1,$2,1)
-                on conflict(email) do update set observed_days=case
-                    when excluded.last_seen-b.last_seen>3 then 1
-                    when excluded.last_seen>b.last_seen then b.observed_days+1 else b.observed_days end,
-                    last_seen=greatest(b.last_seen,excluded.last_seen) returning observed_days""",address,today)
-            inbox_limits[address] = min(inbox_limits[address], 2 * days)
+        # Instantly does not report its current ramp allowance. A PocketPerks
+        # observation must not restart an existing provider ramp at day one.
         limits = [min(capacity["daily_email_capacity"],sum(inbox_limits.values())),
                   sum(inbox_limits.get(sender,0) for sender in senders),
                   int(campaign["daily_email_limit"])]

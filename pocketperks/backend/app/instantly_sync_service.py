@@ -21,7 +21,7 @@ from app.integrations.instantly_client import (BadResponseError, InstantlyError,
                                                InstantlyTimeoutError, InstantlyWriteError,
                                                activate_campaign, add_campaign_leads, create_campaign,
                                                get_campaign, list_campaign_leads, list_sending_accounts,
-                                               update_campaign_schedule)
+                                               set_campaign_sending_accounts, update_campaign_schedule)
 from app.suppression_db import get_suppressed_emails
 from app.services.risk_service import PLACEHOLDER_RE
 from app.services.email_footer import append_outreach_footer
@@ -289,6 +289,7 @@ async def _sync_context(settings, run_id, pool, context):
                                       for email in run.get("sender_account_emails", [])
                                       if isinstance(email, str) and email.strip()))
     draft_only = bool(run.get("draft_only"))
+    paced = bool(run.get("paced_release"))
     if draft_only and not sender_emails:
         accounts = await list_sending_accounts(settings)
         ready = [account for account in accounts
@@ -296,9 +297,9 @@ async def _sync_context(settings, run_id, pool, context):
                  and not account.get("setup_pending")
                  and str(account.get("email", "")).strip()]
         lead_count = int(run.get("total_leads") or 0)
-        desired_count = 1 if lead_count <= 20 else 2 if lead_count <= 40 else 3 if lead_count <= 60 else 4 if lead_count < 80 else 5
-        if run.get("paced_release") and lead_count >= 80:
-            desired_count = len(ready)
+        desired_count = (len(ready) if paced else
+                         1 if lead_count <= 20 else 2 if lead_count <= 40 else
+                         3 if lead_count <= 60 else 4 if lead_count < 80 else 5)
         sender_usage = await load_active_sender_usage(settings,pool=pool)
         ready = _rank_sending_accounts(ready, sender_usage)
         sender_emails = [str(account["email"]).strip().lower() for account in ready[:min(desired_count, len(ready))]]
@@ -307,7 +308,29 @@ async def _sync_context(settings, run_id, pool, context):
     if not sender_emails:
         raise RuntimeError("No sending inbox was selected before this run; no Instantly campaign was created.")
     existing_mapping=await get_campaign_mapping_for_run(settings,run_id,pool=pool)
-    paced = bool(run.get("paced_release"))
+    if paced and existing_mapping and existing_mapping.get("status") == "draft_created":
+        accounts = await list_sending_accounts(settings)
+        available = [str(account["email"]).strip().lower() for account in accounts
+                     if str(account.get("status", "")).strip().lower() in {"1", "active", "connected"}
+                     and not account.get("setup_pending") and account.get("email")]
+        if available and set(available) != set(sender_emails):
+            existing_leads = await pool.fetchval(
+                """select count(*) from public.instantly_lead_mappings
+                   where campaign_mapping_id=$1::uuid and status in ('synced','unknown')""",
+                existing_mapping["id"])
+            if not existing_leads and existing_mapping.get("instantly_campaign_id"):
+                provider_campaign = await get_campaign(
+                    existing_mapping["instantly_campaign_id"], settings)
+                if str(provider_campaign.get("status", "")).lower() in {"0", "draft"}:
+                    await set_campaign_sending_accounts(
+                        existing_mapping["instantly_campaign_id"], available, settings)
+                    await pool.execute(
+                        "update public.campaign_runs set sender_account_emails=$2 where id=$1::uuid",
+                        run_id, available)
+                    await update_campaign_mapping(settings, existing_mapping["id"],
+                                                  {"sender_account_emails": available}, pool=pool)
+                    sender_emails = available
+                    existing_mapping["sender_account_emails"] = available
     if paced and existing_mapping and existing_mapping.get("status") == "paused":
         raise HTTPException(status_code=409, detail="Campaign paused.")
     if paced:
