@@ -49,7 +49,8 @@ async def ensure_template_campaign(connection, template_category: str, category_
             "where id=$1::uuid and daily_send_end='23:59'", existing)
         if template_category == GENERIC_TEMPLATE_CATEGORY:
             await connection.execute(
-                "update public.campaigns set sending_days=array[0,1,2,3,4,5,6]::smallint[] "
+                "update public.campaigns set timezone='Asia/Karachi', "
+                "sending_days=array[0,1,2,3,4,5,6]::smallint[] "
                 "where id=$1::uuid", existing)
             # Email 2 follows after three days; emails 3–7 follow daily.
             # Keep stored delays aligned with the shared template on startup.
@@ -68,7 +69,7 @@ async def ensure_template_campaign(connection, template_category: str, category_
              (name,total_emails,instructions,status,start_date,end_date,start_at,end_at,timezone,
               daily_send_start,daily_send_end,sending_days,template_category)
            values($1,7,$2,'approved',$3::timestamptz::date,$4::timestamptz::date,$3,$4,
-           'Europe/London','09:00','23:30',array[0,1,2,3,4,5,6]::smallint[],$5)
+           'Asia/Karachi','09:00','23:30',array[0,1,2,3,4,5,6]::smallint[],$5)
            returning id""",
         f"{category_label.strip().title()} · PocketPerks automatic template",
         _instructions(category_label.strip() or "local business"), now, now + timedelta(days=3650), template_category,

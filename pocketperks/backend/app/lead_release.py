@@ -29,7 +29,7 @@ def release_count(today, delays, allowed, capacities, loads, starts, target):
 
 
 async def reserve(pool, run_id, candidates, senders, capacity, campaign, target, *, now=None):
-    zone = ZoneInfo("Europe/London")
+    zone = ZoneInfo("Asia/Karachi")
     senders = {address.lower() for address in senders}
     delays = [(int(s["delay_minutes"]) + 1439) // 1440 for s in campaign["steps"]
               if s["trigger_type"] != "after_conversation"]
@@ -58,7 +58,7 @@ async def reserve(pool, run_id, candidates, senders, capacity, campaign, target,
             left join public.instantly_campaign_mappings m on m.run_id=r.id
             left join public.instantly_lead_mappings lm on lm.campaign_mapping_id=m.id and lm.lead_id=pe.lead_id
             where s.trigger_type <> 'after_conversation' and
-              (pe.sent_at >= ($1::date::timestamp at time zone 'Europe/London') or
+              (pe.sent_at >= ($1::date::timestamp at time zone 'Asia/Karachi') or
                ((q.release_day is not null or lm.status in ('synced','unknown'))
                 and coalesce(lm.status,'') not in ('skipped','failed')
                 and m.provider_deleted_at is null and coalesce(m.status,'') <> 'completed'))
