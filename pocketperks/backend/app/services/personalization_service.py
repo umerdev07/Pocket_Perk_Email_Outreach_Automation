@@ -19,7 +19,6 @@ from app.personalization_db import (
 )
 from app.services.risk_service import assess_personalized_emails
 from app.services.outreach_guidance import (APPROVED_PRODUCT_FACTS, category_for_copy, sector_guidance_for)
-from app.services.outreach_copy_guard import generate_validated_copy
 from app.services.outreach_copy_guard import OutreachCopyValidationError, validate_outreach_copy
 from app.services.email_footer import append_outreach_footer
 from app.suppression_db import get_suppressed_emails
@@ -188,16 +187,16 @@ async def _process_lead(settings: Settings, run_id: str, campaign: dict, steps: 
         else:
             usable_steps.append(step)
 
-    # Generate one lead's missing sequence in a single Claude request. The
-    # sequence steps remain separate, and every item still passes the original
-    # per-step validator and risk assessment before it is saved.
+    # Generate one lead's missing sequence in one Claude request. Fail closed
+    # for missing or invalid items instead of issuing a request per step.
     async with semaphore:
         generated: dict[int, dict[str, str]] = {}
         batch_error: Exception | None = None
         if usable_steps:
             try:
                 batch_response = await chat_completion_json(
-                    _personalization_batch_messages(campaign, usable_steps, lead), settings)
+                    _personalization_batch_messages(campaign, usable_steps, lead), settings,
+                    allow_correction=False)
                 generated = _index_batched_copy(batch_response, usable_steps)
             except Exception as exc:
                 batch_error = exc
@@ -205,19 +204,17 @@ async def _process_lead(settings: Settings, run_id: str, campaign: dict, steps: 
         prepared = []
         for step in usable_steps:
             try:
-                if isinstance(batch_error, ClaudeRateLimitedError):
+                if batch_error is not None:
                     raise batch_error
                 item = generated.get(step["step_number"])
-                if item and validate_outreach_copy(item["subject"], item["body"],
-                                                   campaign=campaign, step=step, lead=lead) is None:
-                    subject, body = item["subject"], item["body"]
-                else:
-                    # Missing, malformed, or invalid batch items fall back to
-                    # the established single-email generator and correction path.
-                    subject, body = await generate_validated_copy(
-                        _personalization_messages(campaign, step, lead), settings,
-                        campaign=campaign, step=step, lead=lead,
-                        generator=chat_completion_json)
+                if item is None:
+                    raise OutreachCopyValidationError(
+                        f"Claude batch response omitted or malformed email step {step['step_number']}.")
+                subject, body = item["subject"], item["body"]
+                issue = validate_outreach_copy(subject, body, campaign=campaign,
+                                               step=step, lead=lead)
+                if issue is not None:
+                    raise OutreachCopyValidationError(issue)
                 body_text = append_outreach_footer(body, settings)
                 draft = {"subject": step["draft"]["subject"], "body": step["draft"]["body"]}
                 prepared.append({"step": step, "subject": subject, "body": body_text, "draft": draft})

@@ -84,6 +84,15 @@ def test_json_fence_parse_and_one_retry():
     assert len(FakeClient.calls) == 2
 
 
+def test_json_single_request_mode_does_not_correct_malformed_response():
+    reset(ok("not json"))
+    with patch.object(client.httpx, "AsyncClient", FakeClient):
+        with pytest.raises(client.ClaudeBadResponseError, match="did not return valid JSON"):
+            asyncio.run(client.chat_completion_json(
+                [{"role": "user", "content": "JSON please"}], cfg(), allow_correction=False))
+    assert len(FakeClient.calls) == 1
+
+
 @pytest.mark.skipif(os.getenv("RUN_LIVE_TESTS") != "1" or not os.getenv("CLAUDE_API_KEY") or not os.getenv("CLAUDE_MODEL"),
                     reason="Requires RUN_LIVE_TESTS=1 and configured Claude API key/model.")
 def test_live_claude():

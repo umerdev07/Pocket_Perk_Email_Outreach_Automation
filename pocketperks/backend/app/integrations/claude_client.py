@@ -110,17 +110,20 @@ def _strip_fence(text: str) -> str:
     return match.group(1).strip() if match else text.strip()
 
 
-async def chat_completion_json(messages: list[dict[str, Any]], settings: Settings | None = None) -> Any:
-    """Request JSON text and make one safe correction request if parsing fails."""
+async def chat_completion_json(messages: list[dict[str, Any]], settings: Settings | None = None,
+                               *, allow_correction: bool = True) -> Any:
+    """Request JSON text, optionally correcting malformed JSON once."""
     base = list(messages)
     request = base + [{"role": "user", "content": "Return only valid JSON, without Markdown fences."}]
-    for attempt in range(2):
+    for attempt in range(2 if allow_correction else 1):
         text = await chat_completion(request, settings)
         try:
             return json.loads(_strip_fence(text))
         except json.JSONDecodeError as exc:
-            if attempt:
-                raise ClaudeBadResponseError("Claude did not return valid JSON after one correction request.") from exc
+            if attempt or not allow_correction:
+                detail = ("Claude did not return valid JSON after one correction request."
+                          if allow_correction else "Claude did not return valid JSON.")
+                raise ClaudeBadResponseError(detail) from exc
             request = base + [
                 {"role": "assistant", "content": text},
                 {"role": "user", "content": "That was not valid JSON. Return one valid JSON value only."},

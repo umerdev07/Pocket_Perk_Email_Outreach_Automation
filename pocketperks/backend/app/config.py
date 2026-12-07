@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     outreach_phone: str = ""
     instantly_api_key: str = ""
     # Provider schedule timezone for legacy campaigns. Paced generic campaigns
-    # use Asia/Karachi explicitly.
+    # use the campaign's UK timezone explicitly.
     instantly_schedule_timezone: str = "Asia/Karachi"
     instantly_webhook_secret: str = ""
     # Dedicated machine-to-machine key for n8n/Grok lead handoff. Leave unset to disable it.
