@@ -11,10 +11,6 @@ _STEPS = [
      "Would a short demo be useful?", "Hi there,\n\nJust following up on my note about PocketPerks. If a 12-minute demo would be useful, let me know. No pressure if the timing is not right."),
     ("Send a brief, polite check-in. Do not add product details or repeat the full pitch; leave room for the reader to reply when convenient.", 1440,
      "A quick check-in", "Hi there,\n\nI know you are busy, so I will keep this brief. No rush to reply; I am happy to follow up at a better time if that suits you."),
-    ("Send a concise follow-up asking whether the reader would like more information before deciding about a demo. Add no new product claims.", 1440,
-     "Would more information help?", "Hi there,\n\nJust checking whether you would like any more information before deciding if a demo makes sense. I am happy to keep it brief."),
-    ("Send a short, low-pressure follow-up asking whether another time would be better to reconnect. Do not repeat the product pitch.", 1440,
-     "Should I check back another time?", "Hi there,\n\nWould another time be better for me to get back in touch? If not, no need to reply; I will leave it there."),
     ("For this final follow-up, thank the reader, say we will leave it here, and leave the door open for future contact. Do not ask for another meeting.", 1440,
      "Should I leave it here?", "Hi there,\n\nI have sent a few notes about PocketPerks, so I will leave it here after this. If a phone-based loyalty card becomes relevant later, you are welcome to get in touch. Thank you for your time."),
 ]
@@ -33,43 +29,46 @@ def _instructions(category_label: str = "local business") -> str:
 
 
 async def ensure_template_campaign(connection, template_category: str, category_label: str) -> tuple[str, bool]:
-    """Create a seven-step template once, with approved generic copy for safe personalization."""
+    """Create a five-step template for new runs; keep historical runs unchanged."""
     await connection.execute(
         "select pg_advisory_xact_lock(hashtext('pocketperks-category-template'), hashtext($1))",
         template_category,
     )
-    existing = await connection.fetchval(
-        "select id from public.campaigns where template_category=$1 limit 1", template_category)
+    existing = await connection.fetchrow(
+        "select id,total_emails from public.campaigns where template_category=$1 limit 1", template_category)
     if existing:
+        if template_category == GENERIC_TEMPLATE_CATEGORY and existing["total_emails"] != len(_STEPS):
+            raise RuntimeError("Apply the five-step template migration before starting the backend.")
+        existing_id = existing["id"]
         # Instantly's UI schedule picker offers half-hour increments only;
         # 23:59 is valid over its API but renders as a blank To selection.
         # Align our reusable category templates to the latest visible option.
         await connection.execute(
             "update public.campaigns set daily_send_end='23:30' "
-            "where id=$1::uuid and daily_send_end='23:59'", existing)
+            "where id=$1::uuid and daily_send_end='23:59'", existing_id)
         if template_category == GENERIC_TEMPLATE_CATEGORY:
             await connection.execute(
-                "update public.campaigns set timezone='Asia/Karachi', "
+                "update public.campaigns set timezone='Europe/London', "
                 "sending_days=array[0,1,2,3,4,5,6]::smallint[] "
-                "where id=$1::uuid", existing)
-            # Email 2 follows after three days; emails 3–7 follow daily.
+                "where id=$1::uuid", existing_id)
+            # Email 2 follows after three days; emails 3–5 follow daily.
             # Keep stored delays aligned with the shared template on startup.
             await connection.execute(
                 """update public.campaign_steps
                       set delay_minutes=case step_number when 1 then 0 when 2 then 4320 else 1440 end,
                           delay_days=case step_number when 1 then 0 when 2 then 3 else 1 end
-                    where campaign_id=$1::uuid and step_number between 1 and 7""",
-                existing,
+                    where campaign_id=$1::uuid and step_number between 1 and 5""",
+                existing_id,
             )
-        return str(existing), False
+        return str(existing_id), False
 
     now = datetime.now(UTC)
     campaign_id = await connection.fetchval(
         """insert into public.campaigns
              (name,total_emails,instructions,status,start_date,end_date,start_at,end_at,timezone,
               daily_send_start,daily_send_end,sending_days,template_category)
-           values($1,7,$2,'approved',$3::timestamptz::date,$4::timestamptz::date,$3,$4,
-           'Asia/Karachi','09:00','23:30',array[0,1,2,3,4,5,6]::smallint[],$5)
+           values($1,5,$2,'approved',$3::timestamptz::date,$4::timestamptz::date,$3,$4,
+           'Europe/London','09:00','23:30',array[0,1,2,3,4,5,6]::smallint[],$5)
            returning id""",
         f"{category_label.strip().title()} · PocketPerks automatic template",
         _instructions(category_label.strip() or "local business"), now, now + timedelta(days=3650), template_category,

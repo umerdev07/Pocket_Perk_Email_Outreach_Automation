@@ -20,7 +20,7 @@ class CampaignCreate(BaseModel):
     instructions: str = Field(min_length=1)
     start_at: datetime | None = None
     end_at: datetime | None = None
-    timezone: str = "Asia/Karachi"
+    timezone: str = "Europe/London"
     daily_send_start: time | None = None
     daily_send_end: time | None = None
     sending_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])

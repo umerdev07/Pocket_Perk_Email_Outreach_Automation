@@ -199,7 +199,7 @@ def build_campaign_payload(campaign: dict[str, Any], steps: list[dict[str, Any]]
                 "name": "PocketPerks daily schedule",
                 "timing": {"from": daily_start, "to": daily_end},
                 "days": {str(day): day in configured_days for day in range(7)},
-                # Paced generic campaigns use Asia/Karachi; legacy campaigns
+                # Paced generic campaigns use UK civil time; legacy campaigns
                 # retain their configured provider timezone.
                 "timezone": str(schedule_timezone_name or campaign.get("timezone") or LEGACY_SCHEDULE_TIMEZONE),
             }],
@@ -387,7 +387,10 @@ async def _sync_context(settings, run_id, pool, context):
     schedule_timezone = str(getattr(settings, "instantly_schedule_timezone", LEGACY_SCHEDULE_TIMEZONE)
                             or campaign.get("timezone") or LEGACY_SCHEDULE_TIMEZONE)
     if paced:
-        schedule_timezone = "Asia/Karachi"
+        # Instantly accepts Europe/Isle_of_Man for UK civil time (GMT/BST).
+        # Keep Europe/London in PocketPerks and translate only the provider value.
+        schedule_timezone = ("Europe/Isle_of_Man" if campaign.get("timezone") == "Europe/London"
+                             else campaign.get("timezone") or "Europe/Isle_of_Man")
     if scheduled_at:
         local_start = scheduled_at.astimezone(ZoneInfo(schedule_timezone))
         category_labels = [" ".join(str(label).split()) for label in run.get("category_labels", [])

@@ -205,7 +205,7 @@ async def get_dashboard_summary(pool, settings, *, activity_days: int=14) -> dic
         "waiting_capacity_leads":waiting_leads,
         "queued_capacity_runs":capacity["queued_capacity_runs"],
         "upcoming_capacity_runs":[{"campaign_name":item["campaign_name"],
-            "start_at":item["start_at"].isoformat(),"timezone":item.get("timezone") or "Asia/Karachi",
+            "start_at":item["start_at"].isoformat(),"timezone":item.get("timezone") or "Europe/London",
             "capacity_state":item["capacity_state"],"provider_status":item.get("status") or "draft_created",
             "estimated_daily_emails":int(item.get("requested_daily_emails") or 0),
             "campaign_daily_cap":int(item.get("campaign_daily_cap") or 0)}

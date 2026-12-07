@@ -1,4 +1,4 @@
-"""Reserve first touches and forecast the remaining sequence in Pakistan sending days."""
+"""Reserve first touches and forecast the sequence in the campaign timezone."""
 from collections import Counter
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -29,13 +29,13 @@ def release_count(today, delays, allowed, capacities, loads, starts, target):
 
 
 async def reserve(pool, run_id, candidates, senders, capacity, campaign, target, *, now=None):
-    zone = ZoneInfo("Asia/Karachi")
+    zone = ZoneInfo(campaign.get("timezone") or "Europe/London")
     senders = {address.lower() for address in senders}
     delays = [(int(s["delay_minutes"]) + 1439) // 1440 for s in campaign["steps"]
               if s["trigger_type"] != "after_conversation"]
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("select pg_advisory_xact_lock(hashtext('pocketperks-daily-email-capacity'))")
-        now = now or datetime.now(zone)
+        now = (now or datetime.now(zone)).astimezone(zone)
         today = now.date()
         await conn.executemany("""insert into public.lead_release_queue(run_id,lead_id)
             values($1::uuid,$2::uuid) on conflict do nothing""", [(run_id, key) for key in candidates])
@@ -60,11 +60,11 @@ async def reserve(pool, run_id, candidates, senders, capacity, campaign, target,
             left join public.instantly_campaign_mappings m on m.run_id=r.id
             left join public.instantly_lead_mappings lm on lm.campaign_mapping_id=m.id and lm.lead_id=pe.lead_id
             where s.trigger_type <> 'after_conversation' and
-              (pe.sent_at >= ($1::date::timestamp at time zone 'Asia/Karachi') or
+              (pe.sent_at >= ($1::date::timestamp at time zone $2) or
                ((q.release_day is not null or lm.status in ('synced','unknown'))
                 and coalesce(lm.status,'') not in ('skipped','failed')
                 and m.provider_deleted_at is null and coalesce(m.status,'') <> 'completed'))
-            order by pe.run_id,pe.lead_id,s.step_number""", today)
+            order by pe.run_id,pe.lead_id,s.step_number""", today, zone.key)
         loads = [Counter(), Counter(), Counter()]
         prior = None
         for row in rows:

@@ -206,7 +206,7 @@ async def load_sync_run_context(pool,run_id):
                        and ($4::boolean or pe.status in ('generated','pending_review','queued','approved')))=$3""",
                 r["batch_id"],r["id"],len([s for s in normalized if s["trigger_type"]!="after_conversation"]),r["paced_release"])
         if int(ready or 0)!=int(r["total_leads"] or 0):
-            raise HTTPException(status_code=409,detail="Waiting until every lead in this category run has all seven personalized emails ready.")
+            raise HTTPException(status_code=409,detail=f"Waiting until every lead in this run has all {len(normalized)} personalized emails ready.")
     if not r["sender_account_emails"] and not r.get("draft_only"):
         raise HTTPException(status_code=409,detail="Select at least one Instantly sending inbox before starting this campaign.")
     c["steps"]=normalized
