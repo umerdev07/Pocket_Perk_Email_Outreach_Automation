@@ -385,3 +385,9 @@ This log records completed work and verification reported in this project chat. 
 - A one-lead, five-step run finished `failed` with 0 generated emails. The database recorded Claude authentication failures for all five steps; a safe live probe from the backend container returned HTTP 401. The key is configured but rejected by Claude. No key value was printed or changed.
 - The batch generation path previously fell back to separate requests for every step after a batch error. It now makes one generation request for the lead's missing sequence and fails closed if that response is missing, malformed, or invalid. Risk assessment remains a separate batch check after successful generation.
 - Docker verification after the fix: focused Claude, batch, and risk tests passed (`25 passed, 2 skipped`); full suite had the same six existing failures as before (`144 passed, 10 skipped, 6 failed`). The failed run's queue message was archived and will require a new run after a valid Claude key is configured.
+
+## Local five-email test recovery (2026-12-08)
+- A one-lead automatic run saved steps 2–5 but rejected step 1 because the imported category was `Barbar Shop`. The sector validator did not recognize that common spelling as `barber`, although the generated copy used barber wording. Added the narrow category alias and a regression test; no n8n import API changes.
+- The local backend was rebuilt and the existing failed run was retried idempotently. Only the missing step was generated, bringing the run to `completed` with five test-mode emails. Instantly auto-launch remains disabled.
+- Instantly returned a campaign ID and a synced lead. The user confirmed they manually deleted that test campaign afterward. The local provider mapping was reconciled as deleted, so the dashboard reflects the current provider state.
+- Docker full suite after the category fix: `145 passed, 10 skipped, 6 failed`; the six failures match the known baseline.

@@ -42,7 +42,7 @@ def _sector_from_text(value: object) -> str | None:
     found = set()
     if any(term in normalized for term in ("sandwich", "takeaway sandwich")):
         found.add("sandwich_shop")
-    if any(term in normalized for term in ("barber", "barbershop", "barber shop")):
+    if any(term in normalized for term in ("barber", "barbershop", "barber shop", "barbar shop")):
         found.add("barber")
     if any(term in normalized for term in ("cafe", "café", "coffee shop", "coffeehouse")):
         found.add("cafe")
