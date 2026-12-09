@@ -391,3 +391,9 @@ This log records completed work and verification reported in this project chat. 
 - The local backend was rebuilt and the existing failed run was retried idempotently. Only the missing step was generated, bringing the run to `completed` with five test-mode emails. Instantly auto-launch remains disabled.
 - Instantly returned a campaign ID and a synced lead. The user confirmed they manually deleted that test campaign afterward. The local provider mapping was reconciled as deleted, so the dashboard reflects the current provider state.
 - Docker full suite after the category fix: `145 passed, 10 skipped, 6 failed`; the six failures match the known baseline.
+
+## Cross-business five-email personalization pattern (2026-12-09)
+- Added Sir's Craven Arms sequence as a cross-business five-step template: verified business signal and sample card; hypothetical relevant reward; QR-to-wallet customer flow; free-plan walkthrough; polite close and setup checklist. Claude is told not to copy pub/lunch/dessert/till or sender-specific content.
+- Passed each lead's existing personalization evidence and lead source URL into the per-lead Claude prompt. The prompt treats them as untrusted evidence, uses only facts actually present, and falls back to business name/category when no specific evidence exists.
+- Kept five steps and the queue/review/Instantly workflow. Updated the five managed step contexts, approved generic drafts, and cadence to days 1, 4, 8, 14, and 21. Backend startup refreshes the existing managed template for future or retried generation; prior personalized-email rows are not rewritten.
+- Added pub and salon category guidance and copy validation so those categories can be named correctly. Added focused template and prompt regression coverage (`9 passed`); Python compilation and `git diff --check` passed. No schema migration or n8n import API change.

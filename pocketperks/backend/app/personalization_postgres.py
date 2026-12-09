@@ -42,6 +42,7 @@ async def load_lead_page(pool, batch_id: str, *, offset: int, limit: int,
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """select id,business_name,first_name,business_category,email,city,website,
+                      personalization_evidence,lead_source_url,
                       verification_result,quality_flags
                  from public.leads where batch_id=$1::uuid
                    and (($4::text is null or $4='custom:all-businesses')

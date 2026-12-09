@@ -20,7 +20,7 @@ _STAGE_ONLY = {
 _RELEVANT_TERMS = {
     "pocketperks", "loyalty", "stamp", "stamps", "card", "cards", "digital", "phone",
     "mobile", "customer", "customers", "client", "clients", "regular", "reward", "rewards",
-    "cafe", "cafes", "barber", "barbers", "restaurant", "restaurants", "business",
+    "cafe", "cafes", "barber", "barbers", "restaurant", "restaurants", "pub", "pubs", "salon", "salons", "business",
     "demo", "meeting", "call", "reply", "interested", "introduce", "introduction", "explain",
     "describe", "show", "mention", "ask", "invite", "follow", "followup", "remind", "reminder",
     "thank", "polite", "friendly", "brief", "concise", "simple", "setup", "qr", "monthly",
@@ -35,7 +35,7 @@ _CONCEPTS = {
     "loyalty": {"loyalty", "stamp", "stamps", "reward", "rewards"},
     "card": {"card", "cards", "loyalty", "stamp", "stamps"},
     "digital": {"digital", "phone", "mobile", "qr"},
-    "audience": {"cafe", "cafes", "café", "barber", "barbers", "restaurant", "restaurants", "customer", "customers", "client", "clients", "regular"},
+    "audience": {"cafe", "cafes", "café", "barber", "barbers", "restaurant", "restaurants", "pub", "pubs", "salon", "salons", "customer", "customers", "client", "clients", "regular"},
     "demo": {"demo", "meeting", "call", "show"},
     "followup": {"follow", "followup", "reminder", "check", "checking"},
     "price": {"monthly", "subscription", "fee", "price", "pricing", "cost", "free"},

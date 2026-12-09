@@ -1,7 +1,7 @@
 import json
 
 from app.context_validation import campaign_instructions_issue, context_alignment_issue, context_issue
-from app.services.outreach_guidance import category_for_copy, verified_sector_for_lead
+from app.services.outreach_guidance import category_for_copy, verified_sector_for_lead, sector_guidance_for
 from app.services.outreach_copy_guard import _copy_sector_issue
 from app.services.personalization_service import _personalization_messages
 
@@ -52,4 +52,31 @@ def test_common_barbar_shop_typo_does_not_reject_barber_copy():
         "A phone-based loyalty card for your barber shop customers.",
         campaign={"name": "Local Business", "instructions": "Introduce a loyalty card"},
         step={"context": "Invite them to a short demo"}, lead=lead,
+    ) is None
+
+
+def test_personalization_uses_sample_as_general_pattern_and_lead_research():
+    messages = _personalization_messages(
+        {"name": "Mixed Business Campaign", "instructions": "Introduce a loyalty card"},
+        {"context": "Introduce the loyalty card and invite a short demo",
+         "draft": {"subject": "A loyalty idea", "body": "A loyalty card for your business."}},
+        {"business_name": "Example Salon", "business_category": "Beauty salon",
+         "personalization_evidence": "Website lists hair and nail services.",
+         "lead_source_url": "https://example.test/services"},
+    )
+    data = json.loads(messages[1]["content"])
+    assert "five-email pattern" in data["personalization_pattern_reference"]
+    assert "Never reuse The Craven Arms identity" in data["personalization_pattern_reference"]
+    assert data["lead_data"]["personalization_evidence"] == "Website lists hair and nail services."
+    assert data["lead_data"]["lead_source_url"] == "https://example.test/services"
+
+
+def test_pub_and_salon_personalization_use_their_verified_business_categories():
+    assert verified_sector_for_lead("Independent pub", "Example Inn") == "pub"
+    assert verified_sector_for_lead("Beauty salon", "Example Beauty") == "salon"
+    assert "For a pub" in sector_guidance_for("Independent pub", "Example Inn")
+    assert "For a salon" in sector_guidance_for("Beauty salon", "Example Beauty")
+    assert context_alignment_issue(
+        "Introduce a loyalty card for pub customers", "A loyalty card for your pub",
+        "A simple digital stamp card for your regular customers."
     ) is None

@@ -3,16 +3,16 @@ from datetime import UTC, datetime, timedelta
 
 
 _STEPS = [
-    ("Introduce a phone-based loyalty card and invite them to a short demo.", 0,
-     "A simple loyalty card", "Hi there,\n\nPocketPerks gives local businesses a digital loyalty card customers can keep on their phone, as an alternative to paper stamp cards. Would you be open to a short demo to see whether it could suit your business?"),
-    ("Three days later, politely follow up on the introduction and restate the simple demo invitation.", 4320,
-     "Following up on PocketPerks", "Hi there,\n\nJust following up on my note about PocketPerks. It offers a phone-based alternative to paper loyalty cards for recognising regular customers. Would a short demo be useful?"),
-    ("Send a short follow-up about PocketPerks and ask whether a 12-minute demo would be useful. Add no new product details.", 1440,
-     "Would a short demo be useful?", "Hi there,\n\nJust following up on my note about PocketPerks. If a 12-minute demo would be useful, let me know. No pressure if the timing is not right."),
-    ("Send a brief, polite check-in. Do not add product details or repeat the full pitch; leave room for the reader to reply when convenient.", 1440,
-     "A quick check-in", "Hi there,\n\nI know you are busy, so I will keep this brief. No rush to reply; I am happy to follow up at a better time if that suits you."),
-    ("For this final follow-up, thank the reader, say we will leave it here, and leave the door open for future contact. Do not ask for another meeting.", 1440,
-     "Should I leave it here?", "Hi there,\n\nI have sent a few notes about PocketPerks, so I will leave it here after this. If a phone-based loyalty card becomes relevant later, you are welcome to get in touch. Thank you for your time."),
+    ("Use one specific, verified business detail from the lead research when available. Connect it to a relevant digital loyalty-card idea and offer to prepare a sample card. If no specific research evidence exists, keep the observation general and do not pretend to have reviewed the business.", 0,
+     "A loyalty idea for your business", "Hi there,\n\nI thought a digital stamp card might be a useful way to recognise your regular customers. PocketPerks cards can be saved to Apple or Google Wallet as an alternative to paper stamp cards. Would you like me to prepare a sample card for your business?"),
+    ("Three days after Email 1, reply in its email thread and retain its subject. Suggest one clearly hypothetical reward idea relevant to the verified business category. Make clear the business chooses the reward and qualifying purchase; ask whether the idea would suit its customers. Do not imply it is an existing offer.", 4320,
+     "A loyalty idea for your business", "Hi there,\n\nYou could choose a qualifying purchase and a reward that suits your customers. A complimentary item or service add-on could be one possible approach, depending on what works for your business. Would that type of reward fit?"),
+    ("Four days after Email 2, briefly explain the customer flow using only approved product facts: scan a QR sign, save the digital stamp card to Apple or Google Wallet, and receive a stamp for a qualifying purchase. Offer to share a sample QR sign.", 5760,
+     "How customers use the card", "Hi there,\n\nCustomers can scan a QR sign to save the digital stamp card to Apple or Google Wallet, then show it when making a qualifying purchase to collect a stamp. Would you like me to share a sample QR sign?"),
+    ("Six days after Email 3, describe the verified low-risk trial: one location and up to 50 customers on the free plan. Invite them to a 10-minute walkthrough. Do not promise business results.", 8640,
+     "A simple way to try the card", "Hi there,\n\nPocketPerks has a free plan for one location and up to 50 customers, so you can try the card before deciding whether it suits your business. Would a 10-minute walkthrough be useful?"),
+    ("Seven days after Email 4, politely close the sequence, leave the door open and offer to send a short setup checklist if they reply. Do not ask for another meeting. Keep the subject in the Email 4 thread.", 10080,
+     "A simple way to try the card", "Hi there,\n\nI’ll leave the loyalty-card idea with you after this. If you would like to explore it later, reply ‘setup’ and I can send a short checklist. Thank you for your time."),
 ]
 
 
@@ -22,9 +22,11 @@ GENERIC_TEMPLATE_CATEGORY = "custom:all-businesses"
 def _instructions(category_label: str = "local business") -> str:
     return (
         f"Prepare a concise British-English outreach sequence for an independent {category_label}. "
-        "Explain PocketPerks' phone-based digital loyalty card as an alternative to paper loyalty cards. "
-        "Use only approved product facts, do not assume how the business operates, and invite the reader to a "
-        "12-minute demo where appropriate. The core card has no monthly subscription; paid messaging is optional."
+        "Use a five-email sequence: business-specific loyalty idea and sample card; a relevant hypothetical reward; "
+        "the QR-to-wallet customer flow; a low-risk trial and short walkthrough; then a polite close. "
+        "Adapt examples to the lead's verified business category and research evidence. Never copy sample business details. "
+        "Use only approved product facts, and do not imply a hypothetical reward is an existing offer. "
+        "The core card has no monthly subscription; paid messaging is optional."
     )
 
 
@@ -48,18 +50,31 @@ async def ensure_template_campaign(connection, template_category: str, category_
             "where id=$1::uuid and daily_send_end='23:59'", existing_id)
         if template_category == GENERIC_TEMPLATE_CATEGORY:
             await connection.execute(
+                "update public.campaigns set instructions=$2 where id=$1::uuid",
+                existing_id, _instructions("local business"),
+            )
+            await connection.execute(
                 "update public.campaigns set timezone='Europe/London', "
                 "sending_days=array[0,1,2,3,4,5,6]::smallint[] "
                 "where id=$1::uuid", existing_id)
-            # Email 2 follows after three days; emails 3–5 follow daily.
-            # Keep stored delays aligned with the shared template on startup.
-            await connection.execute(
-                """update public.campaign_steps
-                      set delay_minutes=case step_number when 1 then 0 when 2 then 4320 else 1440 end,
-                          delay_days=case step_number when 1 then 0 when 2 then 3 else 1 end
-                    where campaign_id=$1::uuid and step_number between 1 and 5""",
-                existing_id,
-            )
+            # Keep the saved campaign source aligned with the approved five-part pattern.
+            # Historical personalized email rows are not rewritten; future/retried generation
+            # reads the refreshed step contexts and approved drafts.
+            for index, (context, delay, subject, body) in enumerate(_STEPS, start=1):
+                await connection.execute(
+                    """update public.campaign_steps
+                          set context=$3, delay_minutes=$4, delay_days=$5
+                        where campaign_id=$1::uuid and step_number=$2""",
+                    existing_id, index, context, delay, delay // 1440,
+                )
+                await connection.execute(
+                    """update public.generic_drafts d
+                          set subject=$3, body=$4, status='approved', approved_at=coalesce(d.approved_at,now()),
+                              generation_status='succeeded', generation_finished_at=now()
+                         from public.campaign_steps s
+                        where s.campaign_id=$1::uuid and s.step_number=$2 and d.step_id=s.id""",
+                    existing_id, index, subject, body,
+                )
         return str(existing_id), False
 
     now = datetime.now(UTC)

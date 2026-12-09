@@ -15,6 +15,8 @@ _SECTOR_ALIASES = {
     "cafe": (r"caf[eé]s?", r"coffee\s*shops?", r"coffeehouses?"),
     "barber": (r"barbers?", r"barber\s*shops?", r"barbershops?"),
     "restaurant": (r"restaurants?", r"bistros?", r"dining\s+businesses"),
+    "pub": (r"pubs?", r"public\s+houses?", r"free\s*houses?", r"ale\s*houses?", r"taverns?", r"inns?"),
+    "salon": (r"salons?", r"beauty\s+salons?", r"hair\s+salons?", r"nail\s+salons?"),
     "sandwich_shop": (r"sandwich\s*shops?", r"sandwich\s+bars?"),
     "pub": (r"pubs?", r"public\s+houses?"),
 }
